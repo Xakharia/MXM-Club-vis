@@ -1,0 +1,241 @@
+name: Build Signed Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-signed-apk:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify signing secrets are configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$KEYSTORE_B64" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASS" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing ANDROID_KEY_ALIAS"
+          [ -z "$KEY_PASS" ] && missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required GitHub Secrets:$missing"
+            echo "Generate a keystore locally with:"
+            echo "  keytool -genkeypair -v -keystore release.keystore -alias clubviz -keyalg RSA -keysize 2048 -validity 10000"
+            echo "Encode it to base64 with:"
+            echo "  base64 -w 0 release.keystore"
+            echo "Then add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD under Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies, typecheck, and build web app
+        run: |
+          bun install --frozen-lockfile
+          bun run lint
+          bun run build
+
+      - name: Install Capacitor 7 and generate Android project
+        run: |
+          bun add @capacitor/core@7 @capacitor/android@7
+          bun add -d @capacitor/cli@7
+          rm -rf android
+          bunx cap add android
+          bunx cap sync android
+
+      - name: Configure Android permissions, keep-screen-on, and runtime permission prompt
+        run: |
+          python3 - <<'EOF'
+          import os
+          import xml.etree.ElementTree as ET
+
+          manifest_path = 'android/app/src/main/AndroidManifest.xml'
+          ANDROID_NS = 'http://schemas.android.com/apk/res/android'
+          ET.register_namespace('android', ANDROID_NS)
+
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+
+          existing = {
+              elem.attrib.get(f'{{{ANDROID_NS}}}name')
+              for elem in root.findall('uses-permission')
+          }
+
+          permissions = [
+              ('android.permission.INTERNET', None),
+              ('android.permission.ACCESS_NETWORK_STATE', None),
+              ('android.permission.RECORD_AUDIO', None),
+              ('android.permission.MODIFY_AUDIO_SETTINGS', None),
+              ('android.permission.WAKE_LOCK', None),
+              ('android.permission.VIBRATE', None),
+              ('android.permission.READ_MEDIA_AUDIO', None),
+              ('android.permission.READ_MEDIA_VIDEO', None),
+              ('android.permission.READ_EXTERNAL_STORAGE', '32'),
+          ]
+
+          for perm_name, max_sdk in permissions:
+              if perm_name not in existing:
+                  elem = ET.SubElement(root, 'uses-permission')
+                  elem.set(f'{{{ANDROID_NS}}}name', perm_name)
+                  if max_sdk is not None:
+                      elem.set(f'{{{ANDROID_NS}}}maxSdkVersion', max_sdk)
+
+          tree.write(manifest_path, encoding='utf-8', xml_declaration=True)
+          print('Updated AndroidManifest.xml successfully.')
+          EOF
+
+          mkdir -p android/app/src/main/java/com/clubviz/app
+          cat <<'JAVA' > android/app/src/main/java/com/clubviz/app/MainActivity.java
+          package com.clubviz.app;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int PERMISSION_REQUEST_CODE = 1001;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  requestAppPermissions();
+              }
+
+              private void requestAppPermissions() {
+                  List<String> needed = new ArrayList<>();
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      needed.add(Manifest.permission.RECORD_AUDIO);
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.READ_MEDIA_AUDIO);
+                      }
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VIDEO)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.READ_MEDIA_VIDEO);
+                      }
+                  } else {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                              != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+                      }
+                  }
+                  if (!needed.isEmpty()) {
+                      ActivityCompat.requestPermissions(
+                          this,
+                          needed.toArray(new String[0]),
+                          PERMISSION_REQUEST_CODE
+                      );
+                  }
+              }
+          }
+          JAVA
+
+      - name: Update Android launcher icons from PWA icon
+        run: |
+          if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
+            declare -A SIZES=(
+              ["mipmap-mdpi"]=48
+              ["mipmap-hdpi"]=72
+              ["mipmap-xhdpi"]=96
+              ["mipmap-xxhdpi"]=144
+              ["mipmap-xxxhdpi"]=192
+            )
+            for dir in "${!SIZES[@]}"; do
+              size="${SIZES[$dir]}"
+              target_dir="android/app/src/main/res/$dir"
+              if [ -d "$target_dir" ]; then
+                convert public/pwa-512x512.png -resize "${size}x${size}" "$target_dir/ic_launcher.png"
+                convert public/pwa-512x512.png -resize "${size}x${size}" "$target_dir/ic_launcher_round.png"
+              fi
+            done
+            echo "Launcher icons updated."
+          else
+            echo "Skipping custom icon resize (ImageMagick or public/pwa-512x512.png not found)."
+          fi
+
+      - name: Build unsigned release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Zipalign and sign release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS_DIR="$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using build-tools: $BUILD_TOOLS_DIR"
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+
+          RELEASE_DIR="android/app/build/outputs/apk/release"
+          UNSIGNED_APK="$RELEASE_DIR/app-release-unsigned.apk"
+          ALIGNED_APK="$RELEASE_DIR/app-release-aligned.apk"
+          SIGNED_APK="$RELEASE_DIR/club-music-visualizer-release.apk"
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$SIGNED_APK"
+          ls -lh "$SIGNED_APK"
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: club-music-visualizer-signed-apk
+          path: android/app/build/outputs/apk/release/club-music-visualizer-release.apk
+          retention-days: 30
