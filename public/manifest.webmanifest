@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Club Music Visualizer",
+  "short_name": "ClubViz",
+  "description": "Real-time audio-reactive club music visualizer featuring video and GIF dancers, BPM-synced and manual strobe lights, and 30 FPS battery-optimized rendering.",
+  "theme_color": "#000000",
+  "background_color": "#000000",
+  "display": "standalone",
+  "orientation": "any",
+  "start_url": "/",
+  "scope": "/",
+  "categories": ["music", "entertainment", "utilities"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

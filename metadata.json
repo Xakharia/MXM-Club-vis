@@ -1,0 +1,6 @@
+{
+  "name": "Club Music Visualizer",
+  "description": "Real-time audio-reactive club music visualizer featuring video and GIF dancers, BPM-synced and manual strobe lights, and 30 FPS battery-optimized rendering.",
+  "requestFramePermissions": ["microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
