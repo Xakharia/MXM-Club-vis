@@ -17,12 +17,12 @@ export const NowPlayingOverlay: React.FC<NowPlayingOverlayProps> = ({
 }) => {
   const [visible, setVisible] = useState<boolean>(true);
 
-  // Show for 5s after song change, then fade over 1s
+  // Show for 3s after song change, then fade smoothly
   useEffect(() => {
     setVisible(true);
     const timer = setTimeout(() => {
       setVisible(false);
-    }, 5000);
+    }, 3000);
 
     return () => clearTimeout(timer);
   }, [track.id, track.title]);

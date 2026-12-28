@@ -67,9 +67,10 @@ export class AudioEngine {
   // Autonomous No-Input Random Visualizer state
   private randomBpm: number = 128;
   private nextRandomBeatTime: number = 0;
-  private randomSection: 'drop' | 'groove' | 'breakdown' = 'drop';
+  private randomSection: 'drop' | 'groove' | 'breakdown' = 'groove';
   private randomSectionBeatsLeft: number = 16;
-  private randomEnergyLevel: number = 0.8;
+  private randomEnergyLevel: number = 0.55;
+  private randomSoftMode: boolean = true;
   private lastBreakdownFrameTime: number = 0;
 
   constructor(listeners: AudioEngineListeners = {}) {
@@ -538,23 +539,28 @@ export class AudioEngine {
   /**
    * Switch to No Input (Autonomous Random Music Visualizer - zero mic/audio permissions needed)
    */
-  public async setNoInputSource(): Promise<boolean> {
+  public async setNoInputSource(mode: 'soft' | 'normal' = 'soft'): Promise<boolean> {
     this.stopCurrentPlayback();
     this.disconnectLiveSources();
     this.pauseSilentMediaAudio();
 
     this.currentSourceType = 'none';
-    this.randomBpm = 122 + Math.floor(Math.random() * 18); // 122-139 BPM
+    this.randomSoftMode = mode === 'soft';
+    this.randomBpm = this.randomSoftMode
+      ? 92 + Math.floor(Math.random() * 18)
+      : 122 + Math.floor(Math.random() * 18);
     this.estimatedBpm = this.randomBpm;
-    this.nextRandomBeatTime = performance.now() + 100;
-    this.randomSection = 'drop';
+    this.nextRandomBeatTime = performance.now() + 180;
+    this.randomSection = this.randomSoftMode ? 'groove' : 'drop';
     this.randomSectionBeatsLeft = 12 + Math.floor(Math.random() * 12);
-    this.randomEnergyLevel = 0.85;
+    this.randomEnergyLevel = this.randomSoftMode ? 0.42 : 0.85;
 
-    this.sourceStatusMessage = 'Active: No Input (Random Visualizer)';
+    this.sourceStatusMessage = this.randomSoftMode
+      ? 'Active: No Input (Soft Random Visualizer)'
+      : 'Active: No Input (Random Visualizer)';
     this.currentTrack = {
       id: 'no-input-random',
-      title: 'Random Music Visualizer',
+      title: this.randomSoftMode ? 'Ambient Random Motion' : 'Random Music Visualizer',
       artist: 'No Input • Autonomous Groove',
       duration: 0,
       sourceType: 'none',
@@ -1005,25 +1011,32 @@ export class AudioEngine {
       }
     }
 
-    // Compute procedural bands synced to beat/breakdown state
+    // Compute procedural bands synced to beat/breakdown state (gentle wave curve in soft mode)
     const isBreakdown = this.randomSection === 'breakdown';
-    const bassWave = isBreakdown
-      ? 0.08 + Math.sin(t * 1.8) * 0.04
-      : Math.min(1, 0.18 + this.kickPulse * 0.68 + this.beatPulse * 0.25 + Math.sin(t * 3.1) * 0.06);
-    const midWave = isBreakdown
-      ? 0.18 + (Math.sin(t * 2.3) * 0.5 + 0.5) * 0.16
-      : Math.min(1, 0.24 + (Math.sin(t * 5.7) * 0.5 + 0.5) * 0.28 * this.randomEnergyLevel + this.beatPulse * 0.22);
-    const highWave = isBreakdown
-      ? 0.12 + (Math.cos(t * 4.1) * 0.5 + 0.5) * 0.12
-      : Math.min(1, 0.22 + (Math.sin(t * 11.3) * 0.5 + 0.5) * 0.34 * this.randomEnergyLevel + (isBeat ? 0.25 : 0));
+    const scaleSoft = this.randomSoftMode ? 0.52 : 1.0;
+    const bassWave = this.randomSoftMode
+      ? 0.14 + (Math.sin(t * 1.15) * 0.5 + 0.5) * 0.22 + this.beatPulse * 0.16
+      : isBreakdown
+        ? 0.08 + Math.sin(t * 1.8) * 0.04
+        : Math.min(1, 0.18 + this.kickPulse * 0.68 + this.beatPulse * 0.25 + Math.sin(t * 3.1) * 0.06);
+    const midWave = this.randomSoftMode
+      ? 0.16 + (Math.sin(t * 1.7 + 1.1) * 0.5 + 0.5) * 0.24 + this.beatPulse * 0.10
+      : isBreakdown
+        ? 0.18 + (Math.sin(t * 2.3) * 0.5 + 0.5) * 0.16
+        : Math.min(1, 0.24 + (Math.sin(t * 5.7) * 0.5 + 0.5) * 0.28 * this.randomEnergyLevel + this.beatPulse * 0.22);
+    const highWave = this.randomSoftMode
+      ? 0.10 + (Math.cos(t * 2.4 + 0.5) * 0.5 + 0.5) * 0.18
+      : isBreakdown
+        ? 0.12 + (Math.cos(t * 4.1) * 0.5 + 0.5) * 0.12
+        : Math.min(1, 0.22 + (Math.sin(t * 11.3) * 0.5 + 0.5) * 0.34 * this.randomEnergyLevel + (isBeat ? 0.25 : 0));
 
     const rawBass = Math.max(0, Math.min(1, bassWave));
     const rawMid = Math.max(0, Math.min(1, midWave));
     const rawHigh = Math.max(0, Math.min(1, highWave));
 
-    const bass = Math.min(1.0, rawBass * this.bassSensitivity * this.overallIntensity);
-    const mid = Math.min(1.0, rawMid * this.overallIntensity);
-    const high = Math.min(1.0, rawHigh * this.overallIntensity);
+    const bass = Math.min(1.0, rawBass * this.bassSensitivity * this.overallIntensity * scaleSoft);
+    const mid = Math.min(1.0, rawMid * this.overallIntensity * scaleSoft);
+    const high = Math.min(1.0, rawHigh * this.overallIntensity * scaleSoft);
     const energy = Math.min(1.0, bass * 0.5 + mid * 0.3 + high * 0.2);
 
     // Populate synthetic frequencyData & timeDomainData for visualizers (EQ bars, waveform, liquid, cyber, etc.)

@@ -1,9 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { LyricFont, LyricLine } from '../types/visualizer';
 
 export interface LyricsOverlayProps {
   currentLine: LyricLine | null;
   lineIndex: number;
+  lineDurationSec?: number;
   activeFonts: LyricFont[];
   selectedEffect?: string;
   isBehindTiles?: boolean;
@@ -27,10 +28,26 @@ const EFFECTS = [
 export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
   currentLine,
   lineIndex,
+  lineDurationSec = 4.5,
   activeFonts,
   selectedEffect,
   isBehindTiles = false,
 }) => {
+  const [lineExpired, setLineExpired] = useState(false);
+
+  useEffect(() => {
+    if (!currentLine) {
+      setLineExpired(true);
+      return;
+    }
+    setLineExpired(false);
+    const safeMs = Math.max(800, Math.min(15000, (lineDurationSec || 4.5) * 1000));
+    const timer = window.setTimeout(() => {
+      setLineExpired(true);
+    }, safeMs);
+    return () => clearTimeout(timer);
+  }, [currentLine?.text, currentLine?.time, lineIndex, lineDurationSec]);
+
   if (!currentLine) return null;
 
   // Derive pseudo-random effect, font, and position per line index
@@ -137,7 +154,7 @@ export const LyricsOverlay: React.FC<LyricsOverlayProps> = ({
     <div
       className={`absolute ${positionClass} max-w-[85vw] pointer-events-none select-none transition-all duration-700 ${
         isBehindTiles ? 'z-5' : 'z-20'
-      }`}
+      } ${lineExpired ? 'opacity-0 scale-95' : 'opacity-100 scale-100'}`}
       style={{ perspective: '900px' }}
     >
       {/* 3D Perspective Container with Random Angle */}

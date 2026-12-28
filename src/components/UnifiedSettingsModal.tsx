@@ -1,11 +1,13 @@
 import React from 'react';
-import { X, Radio, Disc, Sliders } from 'lucide-react';
+import { X, Radio, Disc, Sliders, Tv } from 'lucide-react';
 import { InputTab } from './settings/InputTab';
 import { ThemeTab, AVAILABLE_THEMES } from './settings/ThemeTab';
 import { VisualizerSettingsTab, VisualizerSettingsTabProps } from './settings/VisualizerSettingsTab';
+import { TVRemoteTab } from './settings/TVRemoteTab';
+import { RemotePresence } from '../services/remoteControlService';
 import { AudioSourceType, VisualThemeType } from '../types/visualizer';
 
-export type SettingsTabType = 'input' | 'theme' | 'visualizer';
+export type SettingsTabType = 'input' | 'theme' | 'visualizer' | 'remote';
 
 interface UnifiedSettingsModalProps extends VisualizerSettingsTabProps {
   isOpen: boolean;
@@ -21,6 +23,14 @@ interface UnifiedSettingsModalProps extends VisualizerSettingsTabProps {
   onUploadFile: (file: File) => void;
   // Theme Tab Props
   onSelectTheme: (theme: VisualThemeType) => void;
+  // TV Remote Tab Props
+  remotePairingCode: string;
+  remoteStatus: 'connected' | 'reconnecting' | 'error' | 'idle';
+  remotePresence: RemotePresence;
+  remoteServerError?: string;
+  onRegenerateRemoteCode: () => void;
+  onRemoteServerUrlChange: (url: string) => void;
+  onOpenPhoneRemote: () => void;
 }
 
 export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
@@ -37,6 +47,13 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
   onUploadFile,
   currentTheme,
   onSelectTheme,
+  remotePairingCode,
+  remoteStatus,
+  remotePresence,
+  remoteServerError,
+  onRegenerateRemoteCode,
+  onRemoteServerUrlChange,
+  onOpenPhoneRemote,
   ...visualizerProps
 }) => {
   if (!isOpen) return null;
@@ -83,8 +100,8 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* 3 Main Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 mt-3 p-1 rounded-xl bg-white/5 border border-white/10">
+        {/* 4 Main Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-3 p-1 rounded-xl bg-white/5 border border-white/10">
           <button
             type="button"
             onClick={() => onChangeTab('input')}
@@ -121,7 +138,20 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
             }`}
           >
             <Sliders className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">3. Visualizer Settings</span>
+            <span className="truncate">3. Visualizer</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeTab('remote')}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+              activeTab === 'remote'
+                ? 'bg-cyan-500 text-black font-bold shadow-lg'
+                : 'text-slate-300 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            <Tv className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">4. TV Remote</span>
           </button>
         </div>
 
@@ -153,6 +183,18 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
               currentTheme={currentTheme}
               sourceType={sourceType}
               {...visualizerProps}
+            />
+          )}
+
+          {activeTab === 'remote' && (
+            <TVRemoteTab
+              pairingCode={remotePairingCode}
+              connectionStatus={remoteStatus}
+              presence={remotePresence}
+              serverError={remoteServerError}
+              onRegenerateCode={onRegenerateRemoteCode}
+              onServerUrlChange={onRemoteServerUrlChange}
+              onOpenPhoneRemote={onOpenPhoneRemote}
             />
           )}
         </div>

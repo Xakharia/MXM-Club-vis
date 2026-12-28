@@ -80,8 +80,44 @@ jobs:
                   if max_sdk is not None:
                       elem.set(f'{{{ANDROID_NS}}}maxSdkVersion', max_sdk)
 
+          # Android TV / Leanback compatibility features (optional so phone + TV APKs both install)
+          existing_features = {
+              elem.attrib.get(f'{{{ANDROID_NS}}}name')
+              for elem in root.findall('uses-feature')
+          }
+          features = [
+              ('android.software.leanback', 'false'),
+              ('android.hardware.touchscreen', 'false'),
+              ('android.hardware.microphone', 'false'),
+          ]
+          for feat_name, required in features:
+              if feat_name not in existing_features:
+                  fe = ET.SubElement(root, 'uses-feature')
+                  fe.set(f'{{{ANDROID_NS}}}name', feat_name)
+                  fe.set(f'{{{ANDROID_NS}}}required', required)
+
+          app_elem = root.find('application')
+          if app_elem is not None:
+              app_elem.set(f'{{{ANDROID_NS}}}banner', '@drawable/tv_banner')
+              for activity in app_elem.findall('activity'):
+                  act_name = activity.attrib.get(f'{{{ANDROID_NS}}}name', '')
+                  if 'MainActivity' in act_name:
+                      for intent_filter in activity.findall('intent-filter'):
+                          has_main = any(
+                              a.attrib.get(f'{{{ANDROID_NS}}}name') == 'android.intent.action.MAIN'
+                              for a in intent_filter.findall('action')
+                          )
+                          if has_main:
+                              cats = {
+                                  c.attrib.get(f'{{{ANDROID_NS}}}name')
+                                  for c in intent_filter.findall('category')
+                              }
+                              if 'android.intent.category.LEANBACK_LAUNCHER' not in cats:
+                                  cat = ET.SubElement(intent_filter, 'category')
+                                  cat.set(f'{{{ANDROID_NS}}}name', 'android.intent.category.LEANBACK_LAUNCHER')
+
           tree.write(manifest_path, encoding='utf-8', xml_declaration=True)
-          print('Updated AndroidManifest.xml successfully.')
+          print('Updated AndroidManifest.xml with Android TV Leanback support successfully.')
           EOF
 
           mkdir -p android/app/src/main/java/com/clubviz/app
@@ -141,7 +177,7 @@ jobs:
           }
           JAVA
 
-      - name: Update Android launcher icons from PWA icon
+      - name: Update Android launcher icons and Android TV banner
         run: |
           if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
             declare -A SIZES=(
@@ -162,6 +198,36 @@ jobs:
             echo "Launcher icons updated."
           else
             echo "Skipping custom icon resize (ImageMagick or public/pwa-512x512.png not found)."
+          fi
+
+          mkdir -p android/app/src/main/res/drawable
+          if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
+            convert -size 320x180 xc:'#050b18' \
+              \( public/pwa-512x512.png -resize 128x128 \) -gravity center -composite \
+              android/app/src/main/res/drawable/tv_banner.png
+            echo "Generated tv_banner.png via ImageMagick."
+          else
+            python3 - <<'PY'
+          import struct, zlib
+          w, h = 320, 180
+          rows = []
+          for y in range(h):
+              row = bytearray([0])
+              for x in range(w):
+                  # Simple dark-to-cyan club gradient banner fallback
+                  r = 5
+                  g = int(11 + (x / w) * 60)
+                  b = int(24 + (x / w) * 110)
+                  row.extend((r, g, b))
+              rows.append(bytes(row))
+          raw = b''.join(rows)
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+          with open('android/app/src/main/res/drawable/tv_banner.png', 'wb') as f:
+              f.write(png)
+          print('Generated fallback tv_banner.png via Python.')
+          PY
           fi
 
       - name: Build debug APK

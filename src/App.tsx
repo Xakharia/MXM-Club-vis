@@ -41,6 +41,19 @@ import { VolumeGestureOverlay } from './components/VolumeGestureOverlay';
 import { TMDancersOverlay } from './components/TMDancersOverlay';
 import { StrobeSafetyModal } from './components/StrobeSafetyModal';
 import { UnifiedSettingsModal, SettingsTabType } from './components/UnifiedSettingsModal';
+import { RemoteControlView } from './components/RemoteControlView';
+import {
+  RemoteAction,
+  RemoteClipMeta,
+  RemotePresence,
+  RemoteSyncedState,
+  createOrJoinTvRoom,
+  getRemoteServerBaseUrl,
+  getSavedTvPairCode,
+  resolveRemoteUrl,
+  sendRemoteUpdate,
+  subscribeRemoteRoom,
+} from './services/remoteControlService';
 import { BpmCounterHud } from './components/BpmCounterHud';
 import { beatBreathingEffect } from './visuals/effects/BeatBreathingEffect';
 import { BeatRhythmConfig, DEFAULT_BEAT_RHYTHM_CONFIG } from './types/visualizer';
@@ -290,7 +303,7 @@ export default function App() {
   const [duration, setDuration] = useState<number>(120);
   const [sourceStatus, setSourceStatus] = useState<string>('Ready');
   const [volume, setVolume] = useState<number>(savedState?.volume ?? 0.9);
-  const [lastInputSource, setLastInputSource] = useState<AudioSourceType>(savedState?.lastAudioSource ?? 'file');
+  const [lastInputSource, setLastInputSource] = useState<AudioSourceType>(savedState?.lastAudioSource ?? 'none');
 
   // Visual Theme & Global settings (Video Dancers is the Main Theme)
   const [theme, setTheme] = useState<VisualThemeType>(() => {
@@ -428,6 +441,35 @@ export default function App() {
   const hideControlsTimerRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(performance.now());
   const lastFrameTimeRef = useRef<number>(performance.now());
+  const volumeRef = useRef<number>(volume);
+  const isSettingsOpenRef = useRef<boolean>(isSettingsOpen);
+  const showStrobeModalRef = useRef<boolean>(showStrobeSafetyModal);
+  const controlsVisibleRef = useRef<boolean>(controlsVisible);
+  volumeRef.current = volume;
+  isSettingsOpenRef.current = isSettingsOpen;
+  showStrobeModalRef.current = showStrobeSafetyModal;
+  controlsVisibleRef.current = controlsVisible;
+
+  // TV ↔ Phone Remote Control Mode (?remote=CODE enters phone remote directly)
+  const initialRemoteCode =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('remote') || ''
+      : '';
+  const [isPhoneRemoteMode, setIsPhoneRemoteMode] = useState<boolean>(Boolean(initialRemoteCode));
+  const [remotePairingCode, setRemotePairingCode] = useState<string>(() => getSavedTvPairCode());
+  const [remoteStatus, setRemoteStatus] = useState<'connected' | 'reconnecting' | 'error' | 'idle'>('idle');
+  const [remotePresence, setRemotePresence] = useState<RemotePresence>({
+    tvConnected: false,
+    tvCount: 0,
+    phoneCount: 0,
+  });
+  const [remoteServerError, setRemoteServerError] = useState<string>('');
+  const [remoteServerUrlVersion, setRemoteServerUrlVersion] = useState<number>(0);
+  const isRemoteUpdateRef = useRef<boolean>(false);
+  const remoteUnsubscribeRef = useRef<(() => void) | null>(null);
+  const lastSoundTimeRef = useRef<number>(performance.now());
+  const remoteCodeRef = useRef<string>(remotePairingCode);
+  remoteCodeRef.current = remotePairingCode;
 
   // Render loop refs to decouple RAF from high-frequency React state
   const featuresRef = useRef<MusicFeatures>(features);
@@ -466,7 +508,7 @@ export default function App() {
   intensityRef.current = intensity;
   visualizerOffsetRef.current = { x: visualizerOffsetX, y: visualizerOffsetY };
 
-  // Activity timer to auto-hide dark controls when idle
+  // Activity timer: fade out ALL text, info badges, and controls after 3 seconds of inactivity
   const resetActivityTimer = useCallback(() => {
     setControlsVisible(true);
     setUserInteracting(true);
@@ -474,17 +516,27 @@ export default function App() {
       clearTimeout(hideControlsTimerRef.current);
     }
     hideControlsTimerRef.current = window.setTimeout(() => {
-      if (!isSettingsOpen && !showStrobeSafetyModal) {
+      if (!isSettingsOpenRef.current && !showStrobeModalRef.current) {
         setControlsVisible(false);
       }
       setUserInteracting(false);
-    }, 4000);
-  }, [isSettingsOpen, showStrobeSafetyModal]);
+    }, 3000);
+  }, []);
 
-  // Screen click toggles controls
+  // Trigger initial 3-second auto-fade timer on mount and when closing modals
+  useEffect(() => {
+    if (!isSettingsOpen && !showStrobeSafetyModal) {
+      resetActivityTimer();
+    } else if (hideControlsTimerRef.current) {
+      clearTimeout(hideControlsTimerRef.current);
+      setControlsVisible(true);
+    }
+  }, [isSettingsOpen, showStrobeSafetyModal, resetActivityTimer]);
+
+  // Screen click reveals controls and resets the 3s inactivity fade timer
   const handleScreenClick = () => {
     if (isSettingsOpen || showStrobeSafetyModal) return;
-    setControlsVisible(prev => !prev);
+    resetActivityTimer();
   };
 
   // Initialize AudioEngine
@@ -518,26 +570,43 @@ export default function App() {
       }
     }
 
-    // Restore last selected input source (none, mic, device, or file track)
+    // Restore last selected input source; on first run or Android TV start with soft random visualizer moves
     const trackIndex = BUILT_IN_TRACKS.findIndex(t => t.id === currentTrack.id);
-    if (savedState?.lastAudioSource === 'none') {
-      engine.setNoInputSource();
-    } else if (savedState?.lastAudioSource === 'mic') {
+    if (savedState?.lastAudioSource === 'mic') {
       engine.setMicrophoneSource().catch(() => {
-        engine.loadBuiltInTrack(trackIndex >= 0 ? trackIndex : 0);
+        setLastInputSource('none');
+        engine.setNoInputSource('soft');
       });
     } else if (savedState?.lastAudioSource === 'device') {
       engine.setDeviceAudioSource().catch(() => {
-        engine.loadBuiltInTrack(trackIndex >= 0 ? trackIndex : 0);
+        setLastInputSource('none');
+        engine.setNoInputSource('soft');
       });
-    } else {
+    } else if (savedState?.lastAudioSource === 'file') {
       engine.loadBuiltInTrack(trackIndex >= 0 ? trackIndex : 0);
+    } else {
+      setLastInputSource('none');
+      engine.setNoInputSource('soft');
     }
 
     return () => {
       engine.stopLoop();
     };
   }, []);
+
+  // Auto-fallback to soft random visualizer movements if live mic/device stays silent > 5s
+  useEffect(() => {
+    if (currentTrack.sourceType === 'mic' || currentTrack.sourceType === 'device') {
+      if (features.energy > 0.04) {
+        lastSoundTimeRef.current = performance.now();
+      } else if (performance.now() - lastSoundTimeRef.current > 5000) {
+        setLastInputSource('none');
+        audioEngineRef.current?.setNoInputSource('soft');
+      }
+    } else {
+      lastSoundTimeRef.current = performance.now();
+    }
+  }, [features.energy, currentTrack.sourceType]);
 
   // Sync sliders & FPS limit to AudioEngine
   useEffect(() => {
@@ -1102,17 +1171,338 @@ export default function App() {
     };
   }, []);
 
-  // Keyboard Shortcuts
+  // Build current TV state snapshot for syncing to paired phone remotes
+  const buildRemoteStateSnapshot = useCallback((): RemoteSyncedState => {
+    return {
+      theme,
+      backgroundColor,
+      intensity,
+      bassSensitivity,
+      beatSensitivity,
+      strobeEnabled,
+      strobeIntensity,
+      strobeSensitivity,
+      strobeColor,
+      reducedFlashMode,
+      blurAmount,
+      motionBlur,
+      fpsLimit,
+      volume,
+      isPlaying,
+      sourceType: currentTrack.sourceType,
+      lyricsEnabled,
+      visualizerOffsetX,
+      visualizerOffsetY,
+      tmConfig,
+      clipsSummary: dancerClips.map((c) => ({
+        id: c.id,
+        name: c.name,
+        type: c.type,
+        isUser: c.isUser,
+      })),
+    };
+  }, [
+    theme,
+    backgroundColor,
+    intensity,
+    bassSensitivity,
+    beatSensitivity,
+    strobeEnabled,
+    strobeIntensity,
+    strobeSensitivity,
+    strobeColor,
+    reducedFlashMode,
+    blurAmount,
+    motionBlur,
+    fpsLimit,
+    volume,
+    isPlaying,
+    currentTrack.sourceType,
+    lyricsEnabled,
+    visualizerOffsetX,
+    visualizerOffsetY,
+    tmConfig,
+    dancerClips,
+  ]);
+
+  const applyRemotePatch = useCallback((patch: RemoteSyncedState) => {
+    isRemoteUpdateRef.current = true;
+    if (patch.theme !== undefined) setTheme(patch.theme);
+    if (patch.backgroundColor !== undefined) setBackgroundColor(patch.backgroundColor);
+    if (typeof patch.intensity === 'number') setIntensity(patch.intensity);
+    if (typeof patch.bassSensitivity === 'number') setBassSensitivity(patch.bassSensitivity);
+    if (typeof patch.beatSensitivity === 'number') setBeatSensitivity(patch.beatSensitivity);
+    if (typeof patch.strobeEnabled === 'boolean') setStrobeEnabled(patch.strobeEnabled);
+    if (typeof patch.strobeIntensity === 'number') setStrobeIntensity(patch.strobeIntensity);
+    if (typeof patch.strobeSensitivity === 'number') setStrobeSensitivity(Math.min(0.9, patch.strobeSensitivity));
+    if (patch.strobeColor !== undefined) setStrobeColor(patch.strobeColor);
+    if (typeof patch.reducedFlashMode === 'boolean') setReducedFlashMode(patch.reducedFlashMode);
+    if (typeof patch.blurAmount === 'number') setBlurAmount(patch.blurAmount);
+    if (typeof patch.motionBlur === 'number') setMotionBlur(patch.motionBlur);
+    if (patch.fpsLimit === 30 || patch.fpsLimit === 60) setFpsLimit(patch.fpsLimit);
+    if (typeof patch.volume === 'number') {
+      const clamped = Math.max(0, Math.min(1, patch.volume));
+      setVolume(clamped);
+      audioEngineRef.current?.setVolume(clamped);
+    }
+    if (typeof patch.lyricsEnabled === 'boolean') setLyricsEnabled(patch.lyricsEnabled);
+    if (typeof patch.visualizerOffsetX === 'number') setVisualizerOffsetX(patch.visualizerOffsetX);
+    if (typeof patch.visualizerOffsetY === 'number') setVisualizerOffsetY(patch.visualizerOffsetY);
+    if (patch.tmConfig && typeof patch.tmConfig === 'object') {
+      setTmConfig((prev) => ({ ...prev, ...patch.tmConfig }));
+    }
+    window.setTimeout(() => {
+      isRemoteUpdateRef.current = false;
+    }, 80);
+  }, []);
+
+  const handleReceivedRemoteClip = useCallback(async (clipMeta: RemoteClipMeta, baseUrl: string) => {
+    try {
+      const fullUrl = resolveRemoteUrl(clipMeta.url, baseUrl);
+      const res = await fetch(fullUrl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const file = new File([blob], `${clipMeta.name}${clipMeta.ext || '.mp4'}`, {
+        type: clipMeta.mimeType || blob.type || 'video/mp4',
+      });
+      const savedClip = await saveUserVideoClip(file);
+      const clipWithRemoteId: DancerClip = { ...savedClip, id: clipMeta.id };
+
+      // Idempotent add (avoid duplicates on SSE reconnect)
+      setDancerClips((prev) => {
+        if (prev.some((c) => c.id === clipWithRemoteId.id)) return prev;
+        return [clipWithRemoteId, ...prev];
+      });
+
+      // Switch to Video Dancers theme & assign clip to requested tile so it plays immediately on TV
+      setTheme('tm_dancers');
+      setTmConfig((prev) => {
+        const assigned: [string, string, string] = prev.assignedClipIds
+          ? [...prev.assignedClipIds]
+          : [dancerClips[0]?.id || '', dancerClips[1]?.id || '', dancerClips[2]?.id || ''];
+        const targetTile = clipMeta.tileIndex !== undefined ? clipMeta.tileIndex : 0;
+        assigned[targetTile] = clipWithRemoteId.id;
+        return { ...prev, assignedClipIds: assigned };
+      });
+    } catch (err) {
+      console.warn('Could not download remote video to TV IndexedDB, streaming directly:', err);
+      const directClip: DancerClip = {
+        id: clipMeta.id,
+        name: clipMeta.name,
+        url: resolveRemoteUrl(clipMeta.url, baseUrl),
+        type: clipMeta.type,
+        enabled: true,
+        isUser: true,
+        fileSize: clipMeta.fileSize,
+      };
+      setDancerClips((prev) => (prev.some((c) => c.id === directClip.id) ? prev : [directClip, ...prev]));
+      setTheme('tm_dancers');
+      setTmConfig((prev) => {
+        const assigned: [string, string, string] = prev.assignedClipIds
+          ? [...prev.assignedClipIds]
+          : [dancerClips[0]?.id || '', dancerClips[1]?.id || '', dancerClips[2]?.id || ''];
+        const targetTile = clipMeta.tileIndex !== undefined ? clipMeta.tileIndex : 0;
+        assigned[targetTile] = directClip.id;
+        return { ...prev, assignedClipIds: assigned };
+      });
+    }
+  }, [dancerClips]);
+
+  const handleRemoteAction = useCallback((action: RemoteAction) => {
+    switch (action.type) {
+      case 'toggle_play':
+        audioEngineRef.current?.togglePlay();
+        break;
+      case 'next_track':
+        audioEngineRef.current?.nextTrack();
+        break;
+      case 'prev_track':
+        audioEngineRef.current?.prevTrack();
+        break;
+      case 'next_theme':
+        handleSwipeTheme('next');
+        break;
+      case 'prev_theme':
+        handleSwipeTheme('prev');
+        break;
+      case 'toggle_strobe':
+        handleToggleStrobe();
+        break;
+      case 'show_controls':
+        resetActivityTimer();
+        break;
+      case 'hide_controls':
+        setControlsVisible(false);
+        setUserInteracting(false);
+        break;
+      case 'set_source_none':
+        setLastInputSource('none');
+        audioEngineRef.current?.setNoInputSource('soft');
+        break;
+      case 'set_source_mic':
+        setLastInputSource('mic');
+        audioEngineRef.current?.setMicrophoneSource();
+        break;
+      case 'set_source_device':
+        setLastInputSource('device');
+        audioEngineRef.current?.setDeviceAudioSource();
+        break;
+      case 'assign_clip': {
+        const tileIdx = Number(action.payload?.tileIndex);
+        const clipId = String(action.payload?.clipId || '');
+        if (tileIdx >= 0 && tileIdx <= 2 && clipId) {
+          handleSelectClipForTile(tileIdx, clipId);
+        }
+        break;
+      }
+      case 'remove_clip': {
+        const clipId = String(action.payload?.clipId || '');
+        if (clipId) {
+          handleRemoveClip(clipId);
+        }
+        break;
+      }
+    }
+  }, [resetActivityTimer]);
+
+  const connectTvRemoteRoom = useCallback(async (preferredCode?: string) => {
+    if (isPhoneRemoteMode) return;
+    const baseUrl = getRemoteServerBaseUrl();
+    if (!baseUrl) {
+      setRemoteStatus('idle');
+      setRemoteServerError('Set your hosted Server URL below to enable Phone-to-TV pairing on this APK.');
+      return;
+    }
+
+    if (remoteUnsubscribeRef.current) {
+      remoteUnsubscribeRef.current();
+      remoteUnsubscribeRef.current = null;
+    }
+
+    try {
+      setRemoteServerError('');
+      const created = await createOrJoinTvRoom(preferredCode, buildRemoteStateSnapshot(), baseUrl);
+      setRemotePairingCode(created.code);
+      setRemotePresence(created.presence);
+      setRemoteStatus('connected');
+
+      remoteUnsubscribeRef.current = subscribeRemoteRoom(
+        created.code,
+        'tv',
+        {
+          onSync: (data) => {
+            setRemotePresence(data.presence);
+            setRemoteStatus('connected');
+          },
+          onStateUpdated: (data) => applyRemotePatch(data.patch),
+          onAction: (data) => handleRemoteAction(data.action),
+          onClipAdded: (clip) => handleReceivedRemoteClip(clip, baseUrl),
+          onClipRemoved: (clipId) => {
+            setDancerClips((prev) => prev.filter((c) => c.id !== clipId));
+          },
+          onPresence: (p) => setRemotePresence(p),
+          onConnectionChange: (s) => setRemoteStatus(s),
+        },
+        baseUrl
+      );
+    } catch (err: any) {
+      setRemoteStatus('error');
+      setRemoteServerError(err?.message || 'Could not reach remote relay server.');
+    }
+  }, [isPhoneRemoteMode, applyRemotePatch, handleRemoteAction, handleReceivedRemoteClip]);
+
+  // Connect TV pairing room on mount / when server URL updates
+  useEffect(() => {
+    if (isPhoneRemoteMode) return;
+    connectTvRemoteRoom(remoteCodeRef.current || undefined);
+    return () => {
+      if (remoteUnsubscribeRef.current) {
+        remoteUnsubscribeRef.current();
+        remoteUnsubscribeRef.current = null;
+      }
+    };
+  }, [isPhoneRemoteMode, remoteServerUrlVersion]);
+
+  // Push local TV state updates to paired phones (debounced, skipping echoed remote updates)
+  useEffect(() => {
+    if (isPhoneRemoteMode || !remotePairingCode || isRemoteUpdateRef.current) return;
+    const baseUrl = getRemoteServerBaseUrl();
+    if (!baseUrl) return;
+    const timer = window.setTimeout(() => {
+      sendRemoteUpdate(remotePairingCode, { patch: buildRemoteStateSnapshot() }, baseUrl).catch(() => {});
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [isPhoneRemoteMode, remotePairingCode, buildRemoteStateSnapshot]);
+
+  // Android TV D-pad & Desktop Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
 
       resetActivityTimer();
 
+      // Back / Escape closes modals first, or hides HUD when already on visualizer
+      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack' || e.key === 'BrowserBack') {
+        if (showStrobeModalRef.current) {
+          e.preventDefault();
+          setShowStrobeSafetyModal(false);
+          return;
+        }
+        if (isSettingsOpenRef.current) {
+          e.preventDefault();
+          setIsSettingsOpen(false);
+          return;
+        }
+        if (controlsVisibleRef.current) {
+          setControlsVisible(false);
+          setUserInteracting(false);
+        }
+        return;
+      }
+
+      // Let native focus navigation handle D-pad keys while Settings modal is open
+      if (isSettingsOpenRef.current || showStrobeModalRef.current) {
+        return;
+      }
+
       switch (e.code) {
         case 'Space':
+        case 'MediaPlayPause':
           e.preventDefault();
           audioEngineRef.current?.togglePlay();
+          break;
+        case 'Enter':
+        case 'NumpadEnter':
+          e.preventDefault();
+          if (controlsVisibleRef.current) {
+            openSettings('visualizer');
+          } else {
+            resetActivityTimer();
+          }
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          handleSwipeTheme('next');
+          break;
+        case 'ArrowLeft':
+          e.preventDefault();
+          handleSwipeTheme('prev');
+          break;
+        case 'ArrowUp':
+          e.preventDefault();
+          handleVolumeChange(Math.min(1, Math.round((volumeRef.current + 0.05) * 20) / 20));
+          break;
+        case 'ArrowDown':
+          e.preventDefault();
+          handleVolumeChange(Math.max(0, Math.round((volumeRef.current - 0.05) * 20) / 20));
+          break;
+        case 'MediaTrackNext':
+          audioEngineRef.current?.nextTrack();
+          break;
+        case 'MediaTrackPrevious':
+          audioEngineRef.current?.prevTrack();
           break;
         case 'KeyS':
           handleToggleStrobe();
@@ -1120,25 +1510,28 @@ export default function App() {
         case 'KeyM':
           audioEngineRef.current?.setMicrophoneSource();
           break;
+        case 'KeyR':
+          openSettings('remote');
+          break;
         case 'KeyF':
           toggleFullscreen();
-          break;
-        case 'ArrowRight':
-          audioEngineRef.current?.nextTrack();
-          break;
-        case 'ArrowLeft':
-          audioEngineRef.current?.prevTrack();
           break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('pointermove', resetActivityTimer);
+    window.addEventListener('pointerdown', resetActivityTimer);
+    window.addEventListener('touchstart', resetActivityTimer, { passive: true });
+    window.addEventListener('wheel', resetActivityTimer, { passive: true });
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('pointermove', resetActivityTimer);
+      window.removeEventListener('pointerdown', resetActivityTimer);
+      window.removeEventListener('touchstart', resetActivityTimer);
+      window.removeEventListener('wheel', resetActivityTimer);
     };
-  }, [resetActivityTimer]);
+  }, [resetActivityTimer, openSettings]);
 
   // Swipe to change theme: slide left -> next theme, slide right -> previous theme
   const handleSwipeTheme = useCallback((dir: 'next' | 'prev') => {
@@ -1191,6 +1584,29 @@ export default function App() {
 
   const isVideoThemeActive = theme === 'tm_dancers' || theme === 'video_dancers';
   const isLyricBehindTiles = isVideoThemeActive && lyricLineIndex % 3 === 0;
+  const currentLyricDurationSec = (() => {
+    if (!currentLyricLine) return 4.5;
+    const nextLine = activeLyrics[lyricLineIndex + 1];
+    if (nextLine && nextLine.time > currentLyricLine.time) {
+      return Math.max(1.2, Math.min(12, nextLine.time - currentLyricLine.time));
+    }
+    return 4.5;
+  })();
+
+  // Phone Remote Control App mode (?remote=CODE or toggled from Settings -> TV Remote)
+  if (isPhoneRemoteMode) {
+    return (
+      <RemoteControlView
+        initialCode={initialRemoteCode || remotePairingCode}
+        onExit={() => {
+          setIsPhoneRemoteMode(false);
+          if (typeof window !== 'undefined' && window.location.search.includes('remote=')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+  }
 
   return (
     <div
@@ -1216,6 +1632,7 @@ export default function App() {
         <LyricsOverlay
           currentLine={currentLyricLine}
           lineIndex={lyricLineIndex}
+          lineDurationSec={currentLyricDurationSec}
           activeFonts={activeFonts}
           selectedEffect={selectedLyricEffect}
           isBehindTiles={true}
@@ -1260,6 +1677,7 @@ export default function App() {
         <LyricsOverlay
           currentLine={currentLyricLine}
           lineIndex={lyricLineIndex}
+          lineDurationSec={currentLyricDurationSec}
           activeFonts={activeFonts}
           selectedEffect={selectedLyricEffect}
           isBehindTiles={false}
@@ -1285,17 +1703,30 @@ export default function App() {
         />
       )}
 
-      {/* Top Right Quick Actions: Unified Settings & Fullscreen */}
-      <div className="fixed top-4 right-4 z-30 flex items-center gap-2">
+      {/* Top Right Quick Actions: Unified Settings & Fullscreen (fully fade out after 3s idle) */}
+      <div
+        className={`fixed top-4 right-4 z-30 flex items-center gap-2 transition-opacity duration-700 ${
+          controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            openSettings('remote');
+          }}
+          title="TV Remote & QR Pairing (R)"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/50 hover:bg-black/80 border border-white/20 hover:border-cyan-400/70 text-xs font-semibold text-white hover:text-cyan-200 backdrop-blur-md transition-all shadow-xl cursor-pointer"
+        >
+          <span>TV Remote</span>
+        </button>
+
         <button
           onClick={(e) => {
             e.stopPropagation();
             openSettings('visualizer');
           }}
-          title="Open Settings (Input, Theme & Visualizer Settings)"
-          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/40 hover:bg-black/75 border border-white/20 hover:border-cyan-400/70 text-xs font-semibold text-cyan-300 hover:text-white backdrop-blur-md transition-all shadow-xl group cursor-pointer ${
-            controlsVisible ? 'opacity-100' : 'opacity-40 hover:opacity-100'
-          }`}
+          title="Open Settings (Input, Theme, Visualizer & TV Remote)"
+          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/50 hover:bg-black/80 border border-white/20 hover:border-cyan-400/70 text-xs font-semibold text-cyan-300 hover:text-white backdrop-blur-md transition-all shadow-xl group cursor-pointer"
         >
           <Settings className="w-4 h-4 text-cyan-400 group-hover:rotate-45 transition-transform duration-300" />
           <span>Settings</span>
@@ -1307,9 +1738,7 @@ export default function App() {
             toggleFullscreen();
           }}
           title="Toggle Fullscreen (F)"
-          className={`p-2 rounded-xl bg-black/40 hover:bg-black/75 border border-white/15 text-white/80 hover:text-white backdrop-blur-md transition-all shadow-xl cursor-pointer ${
-            controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-          }`}
+          className="p-2 rounded-xl bg-black/50 hover:bg-black/80 border border-white/15 text-white/80 hover:text-white backdrop-blur-md transition-all shadow-xl cursor-pointer"
         >
           <Maximize className="w-4 h-4" />
         </button>
@@ -1450,7 +1879,7 @@ export default function App() {
         savedSource={lastInputSource}
         onSelectNoInput={() => {
           setLastInputSource('none');
-          audioEngineRef.current?.setNoInputSource();
+          audioEngineRef.current?.setNoInputSource('soft');
         }}
         onSelectMic={() => {
           setLastInputSource('mic');
@@ -1467,6 +1896,20 @@ export default function App() {
         // Theme Tab Props
         currentTheme={theme}
         onSelectTheme={(t) => setTheme(t)}
+        // TV Remote Tab Props
+        remotePairingCode={remotePairingCode}
+        remoteStatus={remoteStatus}
+        remotePresence={remotePresence}
+        remoteServerError={remoteServerError}
+        onRegenerateRemoteCode={() => {
+          const fresh = String(Math.floor(100000 + Math.random() * 900000));
+          connectTvRemoteRoom(fresh);
+        }}
+        onRemoteServerUrlChange={() => setRemoteServerUrlVersion((v) => v + 1)}
+        onOpenPhoneRemote={() => {
+          setIsSettingsOpen(false);
+          setIsPhoneRemoteMode(true);
+        }}
         // Visualizer Settings Tab Props
         features={features}
         tmConfig={tmConfig}

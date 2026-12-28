@@ -131,3 +131,14 @@
   animation: lyric-soft-drift 6.8s ease-in-out infinite;
   will-change: transform;
 }
+
+/* Clear focus highlight for Android TV D-pad / remote control navigation */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.25);
+}
