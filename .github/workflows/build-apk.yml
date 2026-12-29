@@ -202,8 +202,8 @@ jobs:
 
           mkdir -p android/app/src/main/res/drawable
           if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
-            convert -size 320x180 xc:'#050b18' \
-              \( public/pwa-512x512.png -resize 128x128 \) -gravity center -composite \
+            convert -size 320x180 xc:'#ffffff' \
+              \( public/pwa-512x512.png -resize 160x160 \) -gravity center -composite \
               android/app/src/main/res/drawable/tv_banner.png
             echo "Generated tv_banner.png via ImageMagick."
           else

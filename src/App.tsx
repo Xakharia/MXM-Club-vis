@@ -161,6 +161,11 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
 }
 
+// Detect Android TV / Smart TV browsers to apply TV-specific performance optimizations
+const IS_TV_DEVICE =
+  typeof navigator !== 'undefined' &&
+  /TV|Android.*TV|GoogleTV|BRAVIA|AFT|SHIELD|MiBOX|SmartTV|CrKey|Leanback/i.test(navigator.userAgent);
+
 // 6 Signature Club Presets
 const INITIAL_PRESETS: Preset[] = [
   {
@@ -171,13 +176,13 @@ const INITIAL_PRESETS: Preset[] = [
     intensity: 1.3,
     bassSensitivity: 1.4,
     beatSensitivity: 1.2,
-    strobeEnabled: true,
+    strobeEnabled: false,
     strobeIntensity: 0.7,
     strobeSensitivity: 0.75,
     reducedFlashMode: false,
     blurAmount: 0,
     motionBlur: 0.25,
-    tmDancers: { ...DEFAULT_TM_CONFIG, tileCount: 3, showVisualizerBars: true, visualizerBarsMotionBlur: true },
+    tmDancers: { ...DEFAULT_TM_CONFIG, tileCount: 3, showVisualizerBars: true, visualizerBarsMotionBlur: !IS_TV_DEVICE },
     isDefault: true,
   },
   {
@@ -203,7 +208,7 @@ const INITIAL_PRESETS: Preset[] = [
     intensity: 1.4,
     bassSensitivity: 1.5,
     beatSensitivity: 1.2,
-    strobeEnabled: true,
+    strobeEnabled: false,
     strobeIntensity: 0.8,
     strobeSensitivity: 0.75,
     reducedFlashMode: false,
@@ -234,7 +239,7 @@ const INITIAL_PRESETS: Preset[] = [
     intensity: 1.5,
     bassSensitivity: 1.4,
     beatSensitivity: 1.3,
-    strobeEnabled: true,
+    strobeEnabled: false,
     strobeIntensity: 0.85,
     strobeSensitivity: 0.75,
     strobeColor: '#00f0ff',
@@ -539,11 +544,19 @@ export default function App() {
     resetActivityTimer();
   };
 
-  // Initialize AudioEngine
+  // Initialize AudioEngine (throttle React re-renders on TV while keeping featuresRef real-time)
   useEffect(() => {
+    let lastReactFeatureUpdate = 0;
+    const minFeatureIntervalMs = IS_TV_DEVICE ? 85 : 42;
+
     const engine = new AudioEngine({
       onFeaturesUpdate: (feat) => {
-        setFeatures(feat);
+        featuresRef.current = feat;
+        const now = performance.now();
+        if (now - lastReactFeatureUpdate >= minFeatureIntervalMs) {
+          lastReactFeatureUpdate = now;
+          setFeatures(feat);
+        }
       },
       onTrackChange: (t) => setCurrentTrack(t),
       onPlaybackStateChange: (playing) => setIsPlaying(playing),
@@ -932,7 +945,7 @@ export default function App() {
 
     // Direct resize handler ensuring landscape orientation change never deadlocks
     const handleResize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = IS_TV_DEVICE ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const w = window.innerWidth;
       const h = window.innerHeight;
       const canvas = canvasRef.current;
@@ -953,6 +966,10 @@ export default function App() {
 
     let lastRenderTimestamp = 0;
 
+    let fgCanvasHasContent = false;
+    let cachedMainCtx: CanvasRenderingContext2D | null = null;
+    let cachedFgCtx: CanvasRenderingContext2D | null = null;
+
     const renderLoop = (timestamp?: number) => {
       if (!isRunning) return;
       animId = requestAnimationFrame(renderLoop);
@@ -961,7 +978,7 @@ export default function App() {
       const targetFps = fpsLimitRef.current || 30;
       const frameInterval = 1000 / targetFps; // ~33.33ms for 30 FPS
 
-      // Limit FPS to 30 (or selected limit) to optimize battery consumption
+      // Limit FPS to 30 (or selected limit) to optimize battery and TV performance
       if (lastRenderTimestamp && (now - lastRenderTimestamp) < (frameInterval - 1.5)) {
         return;
       }
@@ -970,14 +987,18 @@ export default function App() {
       try {
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const ctx = canvas.getContext('2d');
+        if (!cachedMainCtx) {
+          cachedMainCtx = canvas.getContext('2d', { alpha: false });
+        }
+        const ctx = cachedMainCtx;
         if (!ctx) return;
 
         const deltaTime = (now - lastFrameTimeRef.current) / 1000;
         lastFrameTimeRef.current = now;
         const elapsedTime = (now - startTimeRef.current) / 1000;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        // Cap DPR to 1 on Android TV to cut pixel fill cost by 2x-4x
+        const dpr = IS_TV_DEVICE ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
         const displayWidth = window.innerWidth;
         const displayHeight = window.innerHeight;
 
@@ -1046,12 +1067,13 @@ export default function App() {
           setActiveBeatColor(breathData.activeColor);
         }
 
+        const isVideoTheme = currentThemeId === 'tm_dancers' || currentThemeId === 'video_dancers';
         const shiftX = (visualizerOffsetRef.current.x / 100) * displayWidth;
         const shiftY = (visualizerOffsetRef.current.y / 100) * displayHeight;
 
         ctx.save();
-        // Apply gentle organic breathing scale to visualizer elements when enabled
-        if (beatRhythmRef.current.enabled && breathData.scale !== 1.0) {
+        // Keep background visualizers completely still (no scaling/tilting/bouncing) behind Video Dancers theme
+        if (!isVideoTheme && beatRhythmRef.current.enabled && breathData.scale !== 1.0) {
           const cx = displayWidth / 2;
           const cy = displayHeight / 2;
           ctx.translate(cx, cy);
@@ -1068,10 +1090,11 @@ export default function App() {
         const isFrontLayer = tmConfigRef.current.visualizerBarsLayer === 'front';
 
         // In Video Dancers Theme:
-        if (currentThemeId === 'tm_dancers' || currentThemeId === 'video_dancers') {
+        if (isVideoTheme) {
           if (isBarsActive) {
             if (isFrontLayer && fgCanvas) {
-              const fgCtx = fgCanvas.getContext('2d');
+              if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
+              const fgCtx = cachedFgCtx;
               if (fgCtx) {
                 if (fgCanvas.width !== targetW || fgCanvas.height !== targetH) {
                   fgCanvas.width = targetW;
@@ -1080,13 +1103,6 @@ export default function App() {
                 fgCtx.save();
                 fgCtx.scale(dpr, dpr);
                 fgCtx.clearRect(0, 0, displayWidth, displayHeight);
-                if (beatRhythmRef.current.enabled && breathData.scale !== 1.0) {
-                  const cx = displayWidth / 2;
-                  const cy = displayHeight / 2;
-                  fgCtx.translate(cx, cy);
-                  fgCtx.scale(breathData.scale, breathData.scale);
-                  fgCtx.translate(-cx, -cy);
-                }
                 if (shiftX !== 0 || shiftY !== 0) {
                   fgCtx.translate(shiftX, shiftY);
                 }
@@ -1098,17 +1114,20 @@ export default function App() {
                   tmConfigRef.current.visualizerBarsStyle || 'spectrum',
                   intensityRef.current,
                   tmConfigRef.current.visualizerBarsMotionBlur !== false,
-                  tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65
+                  tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65,
+                  IS_TV_DEVICE
                 );
                 fgCtx.restore();
+                fgCanvasHasContent = true;
               }
             } else {
-              // Clear fgCanvas if in behind layer mode
-              if (fgCanvas) {
-                const fgCtx = fgCanvas.getContext('2d');
-                fgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+              // Clear fgCanvas only once when switching away from front layer
+              if (fgCanvas && fgCanvasHasContent) {
+                if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
+                cachedFgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+                fgCanvasHasContent = false;
               }
-              // If visualizer bars option is active in background mode, render on main canvas behind dancers
+              // Render stationary background visualizer bars behind dancers
               backgroundBarsVisualizer.render(
                 ctx,
                 displayWidth,
@@ -1117,19 +1136,20 @@ export default function App() {
                 tmConfigRef.current.visualizerBarsStyle || 'spectrum',
                 intensityRef.current,
                 tmConfigRef.current.visualizerBarsMotionBlur !== false,
-                tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65
+                tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65,
+                IS_TV_DEVICE
               );
             }
-          } else {
-            if (fgCanvas) {
-              const fgCtx = fgCanvas.getContext('2d');
-              fgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
-            }
+          } else if (fgCanvas && fgCanvasHasContent) {
+            if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
+            cachedFgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+            fgCanvasHasContent = false;
           }
         } else {
-          if (fgCanvas) {
-            const fgCtx = fgCanvas.getContext('2d');
-            fgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+          if (fgCanvas && fgCanvasHasContent) {
+            if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
+            cachedFgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+            fgCanvasHasContent = false;
           }
           // Render selected theme
           const activeThemeInstance = ThemeRegistry.get(currentThemeId) || minimalTheme;
@@ -1142,8 +1162,8 @@ export default function App() {
           strobeTheme.renderStrobeOverlay(renderContext);
         }
 
-        // Render ambient glowing beat breathing aura and vignette overlay (unshifted full-screen)
-        if (beatRhythmRef.current.enabled) {
+        // Render ambient glowing beat breathing overlay only on non-video themes (keeps Video Dancers background steady)
+        if (!isVideoTheme && beatRhythmRef.current.enabled) {
           beatBreathingEffect.renderOverlay(
             ctx,
             displayWidth,
@@ -1151,7 +1171,8 @@ export default function App() {
             breathData.pulseAlpha,
             breathData.activeColor,
             beatRhythmRef.current,
-            breathData.breathPhase
+            breathData.breathPhase,
+            IS_TV_DEVICE
           );
         }
 

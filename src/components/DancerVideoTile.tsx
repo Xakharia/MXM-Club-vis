@@ -64,10 +64,10 @@ export const DancerVideoTile: React.FC<DancerVideoTileProps> = ({
   }
 
   return (
-    <div className="relative flex-1 h-full max-w-[420px] mx-1 sm:mx-2 rounded-xl overflow-hidden border border-white/10 shadow-2xl transition-all duration-500 group flex items-center justify-center bg-black/40">
+    <div className="relative flex-1 h-full max-w-[420px] mx-1 sm:mx-2 rounded-xl overflow-hidden border border-white/10 shadow-lg group flex items-center justify-center bg-black/40 transform-gpu">
       {/* Tile Inner Container with Zoom */}
       <div
-        className="w-full h-full relative overflow-hidden transition-transform duration-700 ease-out flex items-center justify-center"
+        className="w-full h-full relative overflow-hidden transition-transform duration-700 ease-out flex items-center justify-center will-change-transform transform-gpu"
         style={{ transform: zoomTransform }}
       >
         {playbackError ? (

@@ -130,7 +130,8 @@ export class BeatBreathingEffect {
     pulseAlpha: number,
     activeColor: string,
     config: BeatRhythmConfig,
-    breathPhase: number
+    breathPhase: number,
+    lowPowerMode: boolean = false
   ): void {
     if (!config.enabled) return;
 
@@ -172,8 +173,10 @@ export class BeatBreathingEffect {
       ctx.arc(cx, cy, auraRadius, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${ringAlpha})`;
       ctx.lineWidth = 3 + pulseAlpha * 5;
-      ctx.shadowColor = `rgba(${r}, ${g}, ${b}, 0.8)`;
-      ctx.shadowBlur = 20;
+      if (!lowPowerMode) {
+        ctx.shadowColor = `rgba(${r}, ${g}, ${b}, 0.8)`;
+        ctx.shadowBlur = 20;
+      }
       ctx.stroke();
     }
 

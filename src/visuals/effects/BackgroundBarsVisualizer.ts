@@ -16,12 +16,13 @@ export class BackgroundBarsVisualizer {
     style: BackgroundBarsStyle = 'spectrum',
     intensity: number = 1.0,
     motionBlur: boolean = false,
-    motionBlurAmount: number = 0.65
+    motionBlurAmount: number = 0.65,
+    lowPowerMode: boolean = false
   ): void {
     const bins = features.frequencyData;
     if (!bins || bins.length === 0) return;
 
-    if (motionBlur) {
+    if (motionBlur && !lowPowerMode) {
       if (!this.offscreenCanvas) {
         this.offscreenCanvas = document.createElement('canvas');
       }
@@ -45,7 +46,7 @@ export class BackgroundBarsVisualizer {
 
         // Render bars onto the motion blur buffer
         renderCtx.save();
-        this.renderBarsToContext(renderCtx, width, height, bins, features, style, intensity);
+        this.renderBarsToContext(renderCtx, width, height, bins, features, style, intensity, lowPowerMode);
         renderCtx.restore();
 
         // Composite the motion-blurred visualizer onto the main scene canvas
@@ -63,7 +64,7 @@ export class BackgroundBarsVisualizer {
 
     // Direct render without motion blur
     ctx.save();
-    this.renderBarsToContext(ctx, width, height, bins, features, style, intensity);
+    this.renderBarsToContext(ctx, width, height, bins, features, style, intensity, lowPowerMode);
     ctx.restore();
   }
 
@@ -74,14 +75,15 @@ export class BackgroundBarsVisualizer {
     bins: Uint8Array,
     features: MusicFeatures,
     style: BackgroundBarsStyle,
-    intensity: number
+    intensity: number,
+    lowPowerMode: boolean
   ): void {
     switch (style) {
       case 'mirrored':
         this.renderMirroredBars(targetCtx, width, height, bins, features, intensity);
         break;
       case 'waveform':
-        this.renderWaveform(targetCtx, width, height, features, intensity);
+        this.renderWaveform(targetCtx, width, height, features, intensity, lowPowerMode);
         break;
       case 'glow_pillars':
         this.renderGlowPillars(targetCtx, width, height, bins, features, intensity);
@@ -118,6 +120,12 @@ export class BackgroundBarsVisualizer {
     ctx.fillStyle = floorGlow;
     ctx.fillRect(0, height - 80, width, 80);
 
+    // Shared vertical gradient across all bars (avoids 48 gradient allocations per frame)
+    const barGrad = ctx.createLinearGradient(0, height, 0, height - maxHeight);
+    barGrad.addColorStop(0, 'rgba(168, 85, 247, 0.4)'); // purple at base
+    barGrad.addColorStop(0.5, 'rgba(6, 182, 212, 0.75)'); // cyan in mid
+    barGrad.addColorStop(1, 'rgba(244, 114, 182, 0.95)'); // bright pink tip
+
     for (let i = 0; i < barCount; i++) {
       // Sample logarithmic frequencies (more resolution in bass/mids)
       const sampleIdx = Math.floor(Math.pow(i / barCount, 1.4) * (bins.length * 0.7));
@@ -136,18 +144,8 @@ export class BackgroundBarsVisualizer {
       const x = padding + i * (barWidth + padding);
       const y = height - targetHeight;
 
-      // Neon Gradient Bar
-      const grad = ctx.createLinearGradient(x, height, x, y);
-      grad.addColorStop(0, 'rgba(168, 85, 247, 0.4)'); // purple at base
-      grad.addColorStop(0.5, 'rgba(6, 182, 212, 0.75)'); // cyan in mid
-      grad.addColorStop(1, 'rgba(244, 114, 182, 0.95)'); // bright pink tip
-      ctx.fillStyle = grad;
-
-      // Draw rounded top bar
-      ctx.beginPath();
-      const radius = Math.min(barWidth / 2, 4);
-      ctx.roundRect(x, y, barWidth, targetHeight, [radius, radius, 0, 0]);
-      ctx.fill();
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(x, y, barWidth, targetHeight);
 
       // Peak cap indicator dot/dash
       if (this.peakHold[i] > 6) {
@@ -183,6 +181,14 @@ export class BackgroundBarsVisualizer {
     ctx.lineTo(width * 2, cy);
     ctx.stroke();
 
+    // Shared upper & lower gradients (avoids 80 gradient allocations per frame)
+    const gradUp = ctx.createLinearGradient(0, cy, 0, cy - maxHalfHeight);
+    gradUp.addColorStop(0, 'rgba(6, 182, 212, 0.3)');
+    gradUp.addColorStop(1, 'rgba(0, 240, 255, 0.9)');
+    const gradDown = ctx.createLinearGradient(0, cy, 0, cy + maxHalfHeight);
+    gradDown.addColorStop(0, 'rgba(168, 85, 247, 0.3)');
+    gradDown.addColorStop(1, 'rgba(236, 72, 153, 0.9)');
+
     for (let i = 0; i < barCount; i++) {
       const sampleIdx = Math.floor(Math.pow(i / barCount, 1.3) * (bins.length * 0.65));
       const val = bins[sampleIdx] / 255;
@@ -190,16 +196,10 @@ export class BackgroundBarsVisualizer {
       const x = padding + i * (barWidth + padding);
 
       // Upper bar
-      const gradUp = ctx.createLinearGradient(x, cy, x, cy - h);
-      gradUp.addColorStop(0, 'rgba(6, 182, 212, 0.3)');
-      gradUp.addColorStop(1, 'rgba(0, 240, 255, 0.9)');
       ctx.fillStyle = gradUp;
       ctx.fillRect(x, cy - h, barWidth, h);
 
       // Lower bar
-      const gradDown = ctx.createLinearGradient(x, cy, x, cy + h);
-      gradDown.addColorStop(0, 'rgba(168, 85, 247, 0.3)');
-      gradDown.addColorStop(1, 'rgba(236, 72, 153, 0.9)');
       ctx.fillStyle = gradDown;
       ctx.fillRect(x, cy, barWidth, h);
 
@@ -218,7 +218,8 @@ export class BackgroundBarsVisualizer {
     width: number,
     height: number,
     features: MusicFeatures,
-    intensity: number
+    intensity: number,
+    lowPowerMode: boolean = false
   ): void {
     const wave = features.timeDomainData;
     if (!wave || wave.length === 0) return;
@@ -227,10 +228,12 @@ export class BackgroundBarsVisualizer {
     const sliceWidth = width / wave.length;
     const ampScale = (height * 0.22) * intensity * (1 + features.bass * 0.6);
 
-    // Glowing background aura
+    // Glowing background aura (skip costly shadowBlur on Android TV)
     ctx.save();
-    ctx.shadowBlur = 18;
-    ctx.shadowColor = '#00f0ff';
+    if (!lowPowerMode) {
+      ctx.shadowBlur = 18;
+      ctx.shadowColor = '#00f0ff';
+    }
     ctx.strokeStyle = `rgba(0, 240, 255, ${0.75 + features.kickPulse * 0.25})`;
     ctx.lineWidth = 2.5;
 
