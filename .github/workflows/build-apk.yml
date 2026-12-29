@@ -177,58 +177,92 @@ jobs:
           }
           JAVA
 
-      - name: Update Android launcher icons and Android TV banner
+      - name: Update Android launcher icons (legacy + adaptive) and Android TV banner
         run: |
-          if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
-            declare -A SIZES=(
-              ["mipmap-mdpi"]=48
-              ["mipmap-hdpi"]=72
-              ["mipmap-xhdpi"]=96
-              ["mipmap-xxhdpi"]=144
-              ["mipmap-xxxhdpi"]=192
-            )
-            for dir in "${!SIZES[@]}"; do
-              size="${SIZES[$dir]}"
-              target_dir="android/app/src/main/res/$dir"
-              if [ -d "$target_dir" ]; then
-                convert public/pwa-512x512.png -resize "${size}x${size}" "$target_dir/ic_launcher.png"
-                convert public/pwa-512x512.png -resize "${size}x${size}" "$target_dir/ic_launcher_round.png"
-              fi
-            done
-            echo "Launcher icons updated."
-          else
-            echo "Skipping custom icon resize (ImageMagick or public/pwa-512x512.png not found)."
+          set -euo pipefail
+          if ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick
           fi
 
-          mkdir -p android/app/src/main/res/drawable
-          if [ -f "public/pwa-512x512.png" ] && command -v convert >/dev/null 2>&1; then
-            convert -size 320x180 xc:'#ffffff' \
-              \( public/pwa-512x512.png -resize 160x160 \) -gravity center -composite \
-              android/app/src/main/res/drawable/tv_banner.png
-            echo "Generated tv_banner.png via ImageMagick."
-          else
-            python3 - <<'PY'
-          import struct, zlib
-          w, h = 320, 180
-          rows = []
-          for y in range(h):
-              row = bytearray([0])
-              for x in range(w):
-                  # Simple dark-to-cyan club gradient banner fallback
-                  r = 5
-                  g = int(11 + (x / w) * 60)
-                  b = int(24 + (x / w) * 110)
-                  row.extend((r, g, b))
-              rows.append(bytes(row))
-          raw = b''.join(rows)
-          def chunk(t, d):
-              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
-          with open('android/app/src/main/res/drawable/tv_banner.png', 'wb') as f:
-              f.write(png)
-          print('Generated fallback tv_banner.png via Python.')
-          PY
+          ICON_SRC="public/assets/aistudio/file_00000000156891f49e7d8fdb78903df2_00c7fe52.png"
+          if [ ! -f "$ICON_SRC" ]; then
+            ICON_SRC="public/pwa-512x512.png"
           fi
+          if [ ! -f "$ICON_SRC" ]; then
+            echo "ERROR: App icon source not found." >&2
+            exit 1
+          fi
+          echo "Using icon source: $ICON_SRC"
+
+          # Legacy launcher icons (Android 7 and older + fallback)
+          declare -A LEGACY_SIZES=(
+            ["mipmap-mdpi"]=48
+            ["mipmap-hdpi"]=72
+            ["mipmap-xhdpi"]=96
+            ["mipmap-xxhdpi"]=144
+            ["mipmap-xxxhdpi"]=192
+          )
+          for dir in "${!LEGACY_SIZES[@]}"; do
+            size="${LEGACY_SIZES[$dir]}"
+            target_dir="android/app/src/main/res/$dir"
+            mkdir -p "$target_dir"
+            convert -size "${size}x${size}" xc:'#ffffff' \
+              \( "$ICON_SRC" -resize "${size}x${size}" \) -gravity center -composite \
+              -flatten -depth 8 "$target_dir/ic_launcher.png"
+            cp "$target_dir/ic_launcher.png" "$target_dir/ic_launcher_round.png"
+          done
+
+          # Android 8+ (API 26+) adaptive icon foreground layers (logo inside 66% safe zone)
+          declare -A ADAPTIVE_SIZES=(
+            ["mipmap-mdpi"]=108
+            ["mipmap-hdpi"]=162
+            ["mipmap-xhdpi"]=216
+            ["mipmap-xxhdpi"]=324
+            ["mipmap-xxxhdpi"]=432
+          )
+          for dir in "${!ADAPTIVE_SIZES[@]}"; do
+            size="${ADAPTIVE_SIZES[$dir]}"
+            fg_size=$(( size * 66 / 100 ))
+            target_dir="android/app/src/main/res/$dir"
+            mkdir -p "$target_dir"
+            convert -size "${size}x${size}" xc:none \
+              \( "$ICON_SRC" -resize "${fg_size}x${fg_size}" \) -gravity center -composite \
+              -depth 8 "$target_dir/ic_launcher_foreground.png"
+          done
+
+          # Adaptive icon background color (unique name avoids colliding with Capacitor defaults)
+          mkdir -p android/app/src/main/res/values
+          cat <<'XML' > android/app/src/main/res/values/mxm_launcher_colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="mxm_launcher_background">#FFFFFF</color>
+          </resources>
+          XML
+
+          # Adaptive icon XML definitions for Android 8+ phones and Android TV
+          mkdir -p android/app/src/main/res/mipmap-anydpi-v26
+          cat <<'XML' > android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/mxm_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          XML
+          cp android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml \
+            android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+
+          # Remove conflicting Capacitor v24 foreground/monochrome vector if present
+          rm -f android/app/src/main/res/drawable-v24/ic_launcher_foreground.xml \
+            android/app/src/main/res/drawable/ic_launcher_foreground.xml
+
+          # Android TV Leanback banner (320x180)
+          mkdir -p android/app/src/main/res/drawable
+          convert -size 320x180 xc:'#ffffff' \
+            \( "$ICON_SRC" -resize 156x156 \) -gravity center -composite \
+            -flatten -depth 8 android/app/src/main/res/drawable/tv_banner.png
+
+          echo "Legacy icons, Android 8+ adaptive icons, and tv_banner.png generated successfully."
 
       - name: Build debug APK
         working-directory: android
