@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X, Radio, Disc, Sliders, Tv } from 'lucide-react';
 import { InputTab } from './settings/InputTab';
 import { ThemeTab, AVAILABLE_THEMES } from './settings/ThemeTab';
 import { VisualizerSettingsTab, VisualizerSettingsTabProps } from './settings/VisualizerSettingsTab';
 import { TVRemoteTab } from './settings/TVRemoteTab';
-import { RemotePresence } from '../services/remoteControlService';
-import { AudioSourceType, VisualThemeType } from '../types/visualizer';
+import { RemotePresence, RemoteTransportMode } from '../services/remoteControlService';
+import { AudioSourceType, TvPerformanceProfile, VisualThemeType } from '../types/visualizer';
+import { focusElement, handleSpatialDpadKeyDown, isBackKey } from '../utils/tvRemoteNav';
 
 export type SettingsTabType = 'input' | 'theme' | 'visualizer' | 'remote';
 
@@ -14,6 +15,10 @@ interface UnifiedSettingsModalProps extends VisualizerSettingsTabProps {
   onClose: () => void;
   activeTab: SettingsTabType;
   onChangeTab: (tab: SettingsTabType) => void;
+  // TV Performance Profile
+  performanceProfile: TvPerformanceProfile;
+  onChangePerformanceProfile: (profile: TvPerformanceProfile) => void;
+  onOpenTvSetupWizard: () => void;
   // Input Tab Props
   sourceStatus: string;
   savedSource?: AudioSourceType;
@@ -25,6 +30,8 @@ interface UnifiedSettingsModalProps extends VisualizerSettingsTabProps {
   onSelectTheme: (theme: VisualThemeType) => void;
   // TV Remote Tab Props
   remotePairingCode: string;
+  remoteBaseUrl: string;
+  remoteTransportMode: RemoteTransportMode;
   remoteStatus: 'connected' | 'reconnecting' | 'error' | 'idle';
   remotePresence: RemotePresence;
   remoteServerError?: string;
@@ -38,6 +45,9 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
   onClose,
   activeTab,
   onChangeTab,
+  performanceProfile,
+  onChangePerformanceProfile,
+  onOpenTvSetupWizard,
   sourceType,
   sourceStatus,
   savedSource,
@@ -48,6 +58,8 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
   currentTheme,
   onSelectTheme,
   remotePairingCode,
+  remoteBaseUrl,
+  remoteTransportMode,
   remoteStatus,
   remotePresence,
   remoteServerError,
@@ -56,6 +68,42 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
   onOpenPhoneRemote,
   ...visualizerProps
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const t = window.setTimeout(() => {
+      const tabBtn = modalRef.current?.querySelector<HTMLElement>(`[data-settings-tab="${activeTab}"]`);
+      if (tabBtn) focusElement(tabBtn);
+    }, 50);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Allow text inputs/textarea/select Backspace to edit text normally
+      const target = e.target as HTMLElement | null;
+      const isTextField =
+        target instanceof HTMLInputElement &&
+        ['text', 'url', 'search', 'number', 'password'].includes(target.type);
+      const isTextarea = target instanceof HTMLTextAreaElement;
+
+      if (isBackKey(e.key) && !(e.key === 'Backspace' && (isTextField || isTextarea))) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
+
+      if (handleSpatialDpadKeyDown(e, modalRef.current)) {
+        e.stopPropagation();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const normalizedTheme = currentTheme === 'video_dancers' ? 'tm_dancers' : currentTheme;
@@ -70,8 +118,15 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
           ? 'System Sound'
           : 'Audio File';
 
+  const profileLabel =
+    performanceProfile === 'slow' ? 'Slow TV' : performanceProfile === 'standard' ? 'Standard TV' : 'High-End';
+
   return (
     <div
+      ref={modalRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
       onClick={(e) => e.stopPropagation()}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-in fade-in duration-200"
     >
@@ -86,7 +141,8 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
               <h3 className="text-base sm:text-lg font-bold text-white tracking-wide">Settings</h3>
               <p className="text-[11px] text-slate-400 truncate">
                 Input: <span className="text-cyan-300 font-semibold">{sourceLabel}</span> · Theme:{' '}
-                <span className="text-white font-semibold">{activeThemeMeta.name}</span>
+                <span className="text-white font-semibold">{activeThemeMeta.name}</span> · Profile:{' '}
+                <span className="text-emerald-300 font-semibold">{profileLabel}</span>
               </p>
             </div>
           </div>
@@ -94,6 +150,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Settings"
             className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -104,6 +161,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-3 p-1 rounded-xl bg-white/5 border border-white/10">
           <button
             type="button"
+            data-settings-tab="input"
             onClick={() => onChangeTab('input')}
             className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               activeTab === 'input'
@@ -117,6 +175,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
 
           <button
             type="button"
+            data-settings-tab="theme"
             onClick={() => onChangeTab('theme')}
             className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               activeTab === 'theme'
@@ -130,6 +189,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
 
           <button
             type="button"
+            data-settings-tab="visualizer"
             onClick={() => onChangeTab('visualizer')}
             className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               activeTab === 'visualizer'
@@ -143,6 +203,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
 
           <button
             type="button"
+            data-settings-tab="remote"
             onClick={() => onChangeTab('remote')}
             className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
               activeTab === 'remote'
@@ -173,6 +234,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
           {activeTab === 'theme' && (
             <ThemeTab
               currentTheme={currentTheme}
+              performanceProfile={performanceProfile}
               onSelectTheme={onSelectTheme}
               onGoToVisualizerSettings={() => onChangeTab('visualizer')}
             />
@@ -182,6 +244,7 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
             <VisualizerSettingsTab
               currentTheme={currentTheme}
               sourceType={sourceType}
+              performanceProfile={performanceProfile}
               {...visualizerProps}
             />
           )}
@@ -189,9 +252,14 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
           {activeTab === 'remote' && (
             <TVRemoteTab
               pairingCode={remotePairingCode}
+              remoteBaseUrl={remoteBaseUrl}
+              transportMode={remoteTransportMode}
               connectionStatus={remoteStatus}
               presence={remotePresence}
               serverError={remoteServerError}
+              performanceProfile={performanceProfile}
+              onChangePerformanceProfile={onChangePerformanceProfile}
+              onOpenTvSetupWizard={onOpenTvSetupWizard}
               onRegenerateCode={onRegenerateRemoteCode}
               onServerUrlChange={onRemoteServerUrlChange}
               onOpenPhoneRemote={onOpenPhoneRemote}
@@ -201,7 +269,9 @@ export const UnifiedSettingsModal: React.FC<UnifiedSettingsModalProps> = ({
 
         {/* Footer */}
         <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-400">All settings auto-save</span>
+          <span className="text-[11px] text-slate-400">
+            All settings auto-save · TV Remote: Arrows move, OK selects, Back closes
+          </span>
           <button
             type="button"
             onClick={onClose}

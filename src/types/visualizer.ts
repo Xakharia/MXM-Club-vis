@@ -1,3 +1,5 @@
+export type TvPerformanceProfile = 'slow' | 'standard' | 'high';
+
 export type VisualThemeType = 
   | 'video_dancers'
   | 'ai_theme'

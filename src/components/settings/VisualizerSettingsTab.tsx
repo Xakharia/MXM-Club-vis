@@ -15,6 +15,7 @@ import {
   LyricSourceStatus,
   Preset,
   SwitchTriggerMode,
+  TvPerformanceProfile,
   VideoChangeInterval,
 } from '../../types/visualizer';
 import { CLUB_NEON_PALETTE } from '../../visuals/effects/BeatBreathingEffect';
@@ -107,6 +108,7 @@ export const ALL_LYRIC_EFFECTS = [
 export interface VisualizerSettingsTabProps {
   currentTheme: VisualThemeType;
   sourceType: AudioSourceType;
+  performanceProfile?: TvPerformanceProfile;
   features: MusicFeatures;
   // Video Dancers
   tmConfig: TMDancersConfig;
@@ -183,6 +185,7 @@ export interface VisualizerSettingsTabProps {
 export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
   currentTheme,
   sourceType,
+  performanceProfile = 'high',
   features,
   tmConfig,
   onChangeTmConfig,
@@ -511,7 +514,7 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                     </span>
                   </div>
                   <div className="flex items-center gap-1 p-1 rounded-lg bg-black/60 border border-white/10">
-                    {([1, 2, 3] as const).map((num) => (
+                    {(performanceProfile === 'high' ? ([1, 2, 3] as const) : ([1, 2] as const)).map((num) => (
                       <button
                         key={num}
                         type="button"
@@ -533,10 +536,11 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                     const isSelected = selectedTileForAssignment === idx;
 
                     return (
-                      <div
+                      <button
                         key={idx}
+                        type="button"
                         onClick={() => setSelectedTileForAssignment(idx)}
-                        className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
+                        className={`w-full text-left p-2.5 rounded-xl border transition-all cursor-pointer ${
                           isSelected
                             ? 'bg-cyan-950/40 border-cyan-400 ring-1 ring-cyan-400/50'
                             : 'bg-white/5 border-white/10 hover:border-white/20'
@@ -551,16 +555,17 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                           )}
                         </div>
                         <div className="font-semibold text-xs text-white truncate">{activeClip ? activeClip.name : 'None'}</div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
               </div>
 
               {/* Upload Video/GIF Drop Zone */}
-              <div
+              <button
+                type="button"
                 onClick={() => videoFileInputRef.current?.click()}
-                className="p-4 rounded-xl border-2 border-dashed border-cyan-500/40 hover:border-cyan-400 bg-cyan-950/10 hover:bg-cyan-950/25 transition-all cursor-pointer flex items-center justify-center gap-3 text-left"
+                className="w-full p-4 rounded-xl border-2 border-dashed border-cyan-500/40 hover:border-cyan-400 bg-cyan-950/10 hover:bg-cyan-950/25 transition-all cursor-pointer flex items-center justify-center gap-3 text-left"
               >
                 <input
                   ref={videoFileInputRef}
@@ -575,11 +580,11 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-bold text-white">
-                    {isUploadingVideo ? 'Saving Videos to Storage...' : 'Click or Drag & Drop Videos / GIFs Here'}
+                    {isUploadingVideo ? 'Saving Videos to Storage...' : 'Click or Press OK to Upload Videos / GIFs'}
                   </div>
-                  <p className="text-[11px] text-slate-400">Supports MP4, WebM, MOV, and GIF dance loops (saved in IndexedDB)</p>
+                  <p className="text-[11px] text-slate-400">Best for TV: 720p H.264 MP4 (saved locally)</p>
                 </div>
-              </div>
+              </button>
 
               {/* Video Library Grid */}
               {dancerClips.length === 0 ? (
@@ -604,9 +609,11 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                             : 'bg-black/40 border-white/10 hover:border-white/20'
                         }`}
                       >
-                        <div
+                        <button
+                          type="button"
                           className="relative w-full aspect-[9/11] max-h-[135px] rounded-lg bg-black overflow-hidden mb-2 flex items-center justify-center border border-white/10 group cursor-pointer"
                           onClick={() => onSelectClipForTile(selectedTileForAssignment, c.id)}
+                          aria-label={`Assign ${c.name} to Tile ${selectedTileForAssignment + 1}`}
                         >
                           {c.type === 'gif' || c.url.endsWith('.gif') ? (
                             <img src={c.url} alt={c.name} className="w-full h-full object-cover pointer-events-none" />
@@ -617,15 +624,16 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                               muted
                               playsInline
                               autoPlay
+                              preload="metadata"
                               className="w-full h-full object-cover pointer-events-none"
                             />
                           )}
-                          <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                          <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity flex items-center justify-center">
                             <span className="text-[10px] font-bold text-white bg-cyan-600 px-2 py-1 rounded">
                               Assign to Tile {selectedTileForAssignment + 1}
                             </span>
                           </div>
-                        </div>
+                        </button>
 
                         <div className="flex items-center justify-between gap-2 mb-1.5">
                           <span className="font-semibold text-xs text-white truncate" title={c.name}>
@@ -706,35 +714,55 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
 
               {/* Background Music Visualizer Bars */}
               <div className="p-3.5 rounded-xl bg-black/40 border border-cyan-500/30 flex flex-col gap-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Activity className="w-4 h-4 text-cyan-400" />
                     <div>
                       <span className="text-xs font-bold text-white block">Audio Spectrum Visualizer Bars</span>
                       <span className="text-[10px] text-slate-400">
-                        EQ frequency spectrum bars rendered behind or in front of video tiles
+                        {performanceProfile === 'slow'
+                          ? 'Disabled in Slow TV profile (switch profile in TV Remote tab to enable)'
+                          : performanceProfile === 'standard'
+                            ? 'Simple bar & waveform graph modes enabled for Standard TV'
+                            : 'EQ frequency spectrum bars rendered behind or in front of video tiles'}
                       </span>
                     </div>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={tmConfig.showVisualizerBars !== false}
-                      onChange={(e) => updateTm({ showVisualizerBars: e.target.checked })}
-                      className="sr-only peer"
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={performanceProfile !== 'slow' && tmConfig.showVisualizerBars !== false}
+                    aria-label="Toggle Audio Spectrum Visualizer Bars"
+                    disabled={performanceProfile === 'slow'}
+                    onClick={() => updateTm({ showVisualizerBars: !(tmConfig.showVisualizerBars !== false) })}
+                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                      performanceProfile === 'slow'
+                        ? 'bg-white/10 opacity-40 cursor-not-allowed'
+                        : tmConfig.showVisualizerBars !== false
+                          ? 'bg-cyan-500 cursor-pointer'
+                          : 'bg-white/20 cursor-pointer'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        performanceProfile !== 'slow' && tmConfig.showVisualizerBars !== false
+                          ? 'translate-x-5.5'
+                          : 'translate-x-0.5'
+                      }`}
                     />
-                    <div className="w-10 h-5 bg-white/20 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"></div>
-                  </label>
+                  </button>
                 </div>
 
-                {tmConfig.showVisualizerBars !== false && (
+                {performanceProfile !== 'slow' && tmConfig.showVisualizerBars !== false && (
                   <div className="pt-2 border-t border-cyan-500/20 flex flex-col gap-2.5">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {[
-                        { id: 'spectrum', name: 'Spectrum EQ', desc: '48 Neon Rising Bars' },
+                        { id: 'spectrum', name: 'Spectrum EQ', desc: 'Neon Rising Bars' },
                         { id: 'mirrored', name: 'Mirrored Dual', desc: 'Center Horizon EQ' },
-                        { id: 'waveform', name: 'Waveform Stream', desc: 'Glowing Oscilloscope' },
-                        { id: 'glow_pillars', name: 'Club Pillars', desc: 'Ambient Light Columns' },
+                        { id: 'waveform', name: 'Waveform Graph', desc: 'Smooth Line Graph' },
+                        ...(performanceProfile === 'high'
+                          ? [{ id: 'glow_pillars', name: 'Club Pillars', desc: 'Ambient Light Columns' }]
+                          : []),
                       ].map((styleOpt) => (
                         <button
                           key={styleOpt.id}
@@ -780,40 +808,49 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                       </button>
                     </div>
 
-                    <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex flex-col gap-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-white">Visualizer Bars Motion Blur</span>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={tmConfig.visualizerBarsMotionBlur !== false}
-                            onChange={(e) => updateTm({ visualizerBarsMotionBlur: e.target.checked })}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-white/20 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"></div>
-                        </label>
-                      </div>
-
-                      {tmConfig.visualizerBarsMotionBlur !== false && (
-                        <div>
-                          <div className="flex items-center justify-between text-[11px] text-slate-300 mb-1">
-                            <span>Motion Blur Trail Intensity</span>
-                            <span className="font-mono text-cyan-300 font-bold">
-                              {Math.round((tmConfig.visualizerBarsMotionBlurAmount ?? 0.65) * 100)}%
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min="0.10"
-                            max="0.95"
-                            step="0.05"
-                            value={tmConfig.visualizerBarsMotionBlurAmount ?? 0.65}
-                            onChange={(e) => updateTm({ visualizerBarsMotionBlurAmount: parseFloat(e.target.value) })}
-                            className="w-full accent-cyan-400 bg-white/10 rounded-lg h-1.5 cursor-pointer"
-                          />
+                    {performanceProfile === 'high' && (
+                      <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex flex-col gap-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-white">Visualizer Bars Motion Blur</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={tmConfig.visualizerBarsMotionBlur !== false}
+                            aria-label="Toggle Visualizer Bars Motion Blur"
+                            onClick={() => updateTm({ visualizerBarsMotionBlur: !(tmConfig.visualizerBarsMotionBlur !== false) })}
+                            className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer ${
+                              tmConfig.visualizerBarsMotionBlur !== false ? 'bg-cyan-500' : 'bg-white/20'
+                            }`}
+                          >
+                            <span
+                              className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                tmConfig.visualizerBarsMotionBlur !== false ? 'translate-x-5' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
                         </div>
-                      )}
-                    </div>
+
+                        {tmConfig.visualizerBarsMotionBlur !== false && (
+                          <div>
+                            <div className="flex items-center justify-between text-[11px] text-slate-300 mb-1">
+                              <span>Motion Blur Trail Intensity</span>
+                              <span className="font-mono text-cyan-300 font-bold">
+                                {Math.round((tmConfig.visualizerBarsMotionBlurAmount ?? 0.65) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0.10"
+                              max="0.95"
+                              step="0.05"
+                              value={tmConfig.visualizerBarsMotionBlurAmount ?? 0.65}
+                              onChange={(e) => updateTm({ visualizerBarsMotionBlurAmount: parseFloat(e.target.value) })}
+                              className="w-full accent-cyan-400 bg-white/10 rounded-lg h-1.5 cursor-pointer"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -907,16 +944,22 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                 <div className={`grid grid-cols-1 ${!zoomDisabled ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <div>
                     <label className="text-xs text-slate-400 block mb-1">Zoom Trigger Mode</label>
-                    <select
-                      value={zoomDisabled ? 'off' : tmConfig.zoomMode || 'beats'}
-                      onChange={(e) => updateTm({ zoomMode: e.target.value as SwitchTriggerMode })}
-                      className="w-full py-2 px-3 rounded-lg bg-black/60 border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
-                    >
-                      <option value="beats">On Beats (Punch In)</option>
-                      <option value="timer">Timer Interval</option>
-                      <option value="song_change">Song Change</option>
-                      <option value="off">Off (Normal 1x)</option>
-                    </select>
+                    {performanceProfile === 'slow' ? (
+                      <div className="py-2 px-3 rounded-lg bg-white/5 border border-white/10 text-xs text-amber-300">
+                        Disabled in Slow TV profile (always 1x)
+                      </div>
+                    ) : (
+                      <select
+                        value={zoomDisabled ? 'off' : tmConfig.zoomMode || 'beats'}
+                        onChange={(e) => updateTm({ zoomMode: e.target.value as SwitchTriggerMode })}
+                        className="w-full py-2 px-3 rounded-lg bg-black/60 border border-white/15 text-xs text-white focus:outline-none focus:border-cyan-400"
+                      >
+                        <option value="beats">On Beats (Punch In)</option>
+                        <option value="timer">Timer Interval</option>
+                        <option value="song_change">Song Change</option>
+                        <option value="off">Off (Normal 1x)</option>
+                      </select>
+                    )}
                   </div>
 
                   {!zoomDisabled && (
@@ -1079,10 +1122,20 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
               {savedAIThemes.map((thm) => (
                 <div
                   key={thm.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     setPreviewAITheme(thm);
                     aiThemeRendererRef.current.setConfig(thm);
                     onApplyAITheme(thm);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setPreviewAITheme(thm);
+                      aiThemeRendererRef.current.setConfig(thm);
+                      onApplyAITheme(thm);
+                    }
                   }}
                   className={`p-3 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
                     activeAITheme.id === thm.id ? 'bg-cyan-500/15 border-cyan-400' : 'bg-black/40 border-white/10 hover:border-white/25'
@@ -1354,10 +1407,22 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
               </p>
             </div>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
-            <input type="checkbox" checked={strobeEnabled} onChange={onToggleStrobe} className="sr-only peer" />
-            <div className="w-11 h-6 bg-white/20 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-          </label>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={strobeEnabled}
+            aria-label="Toggle Strobe Light"
+            onClick={onToggleStrobe}
+            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ml-3 cursor-pointer ${
+              strobeEnabled ? 'bg-amber-500' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                strobeEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
         </div>
 
         {strobeEnabled && (
@@ -1519,15 +1584,22 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
               <p className="text-[11px] text-slate-300">Tempo-synced screen breathing, glow aura &amp; dynamic colors</p>
             </div>
           </div>
-          <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
-            <input
-              type="checkbox"
-              checked={beatRhythmConfig.enabled}
-              onChange={(e) => updateBeatRhythm({ enabled: e.target.checked })}
-              className="sr-only peer"
+          <button
+            type="button"
+            role="switch"
+            aria-checked={beatRhythmConfig.enabled}
+            aria-label="Toggle Beat & Breathing Rhythm"
+            onClick={() => updateBeatRhythm({ enabled: !beatRhythmConfig.enabled })}
+            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ml-3 cursor-pointer ${
+              beatRhythmConfig.enabled ? 'bg-cyan-500' : 'bg-white/20'
+            }`}
+          >
+            <span
+              className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                beatRhythmConfig.enabled ? 'translate-x-5.5' : 'translate-x-0.5'
+              }`}
             />
-            <div className="w-11 h-6 bg-white/20 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-cyan-500"></div>
-          </label>
+          </button>
         </div>
 
         {beatRhythmConfig.enabled && (
@@ -1678,15 +1750,22 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                 <p className="text-[11px] text-slate-300">Timed lyric overlays for audio file playback</p>
               </div>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer shrink-0 ml-3">
-              <input
-                type="checkbox"
-                checked={lyricsEnabled}
-                onChange={(e) => onToggleLyricsEnabled(e.target.checked)}
-                className="sr-only peer"
+            <button
+              type="button"
+              role="switch"
+              aria-checked={lyricsEnabled}
+              aria-label="Toggle Synced Lyrics"
+              onClick={() => onToggleLyricsEnabled(!lyricsEnabled)}
+              className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ml-3 cursor-pointer ${
+                lyricsEnabled ? 'bg-emerald-500' : 'bg-white/20'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                  lyricsEnabled ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
               />
-              <div className="w-11 h-6 bg-white/20 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-500"></div>
-            </label>
+            </button>
           </div>
 
           {lyricsEnabled && (
@@ -1770,7 +1849,16 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
                   const isSelected = lyricSourceChoice === 'lrc_file';
                   return (
                     <div
+                      role="button"
+                      tabIndex={0}
                       onClick={() => (hasLrc ? onSelectLyricSourceChoice('lrc_file') : lrcFileInputRef.current?.click())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          if (hasLrc) onSelectLyricSourceChoice('lrc_file');
+                          else lrcFileInputRef.current?.click();
+                        }
+                      }}
                       className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                         isSelected ? 'bg-emerald-950/60 border-emerald-400 text-white' : 'bg-white/5 border-white/10 text-slate-300'
                       }`}
@@ -1982,7 +2070,15 @@ export const VisualizerSettingsTab: React.FC<VisualizerSettingsTabProps> = ({
           {presets.map((preset) => (
             <div
               key={preset.id}
+              role="button"
+              tabIndex={0}
               onClick={() => onLoadPreset(preset)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onLoadPreset(preset);
+                }
+              }}
               className="flex items-center justify-between p-3 rounded-xl bg-black/40 hover:bg-white/10 border border-white/10 cursor-pointer transition-all"
             >
               <div className="flex items-center gap-2.5 min-w-0">

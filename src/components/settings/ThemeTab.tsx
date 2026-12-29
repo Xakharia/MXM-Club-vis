@@ -1,9 +1,10 @@
 import React from 'react';
-import { VisualThemeType } from '../../types/visualizer';
-import { Check, Sparkles, Disc, Flame, Film, Waves, Grid3X3, Sun, ArrowRight } from 'lucide-react';
+import { TvPerformanceProfile, VisualThemeType } from '../../types/visualizer';
+import { Check, Sparkles, Disc, Flame, Film, Waves, Grid3X3, Sun, ArrowRight, Lock } from 'lucide-react';
 
 interface ThemeTabProps {
   currentTheme: VisualThemeType;
+  performanceProfile?: TvPerformanceProfile;
   onSelectTheme: (theme: VisualThemeType) => void;
   onGoToVisualizerSettings: () => void;
 }
@@ -65,18 +66,29 @@ export const AVAILABLE_THEMES: ThemeMeta[] = [
 
 export const ThemeTab: React.FC<ThemeTabProps> = ({
   currentTheme,
+  performanceProfile = 'high',
   onSelectTheme,
   onGoToVisualizerSettings,
 }) => {
   const normalizedTheme = currentTheme === 'video_dancers' ? 'tm_dancers' : currentTheme;
   const activeMeta = AVAILABLE_THEMES.find((t) => t.id === normalizedTheme) || AVAILABLE_THEMES[0];
 
+  const isThemeAllowed = (id: VisualThemeType): boolean => {
+    if (performanceProfile === 'high') return true;
+    return id === 'tm_dancers';
+  };
+
   return (
     <div className="flex flex-col gap-3">
       {/* Live selection notice */}
-      <div className="px-3.5 py-2.5 rounded-xl bg-cyan-950/30 border border-cyan-500/30 flex items-center justify-between gap-2 text-xs text-cyan-200">
+      <div className="px-3.5 py-2.5 rounded-xl bg-cyan-950/30 border border-cyan-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-200">
         <span>
-          Click any theme to switch immediately. Active: <strong className="text-white">{activeMeta.name}</strong>
+          Select any theme to switch immediately. Active: <strong className="text-white">{activeMeta.name}</strong>
+          {performanceProfile !== 'high' && (
+            <span className="ml-2 text-amber-300">
+              ({performanceProfile === 'slow' ? 'Slow TV' : 'Standard TV'} profile locks heavy visualizers)
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -92,57 +104,73 @@ export const ThemeTab: React.FC<ThemeTabProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {AVAILABLE_THEMES.map((theme) => {
           const isSelected = normalizedTheme === theme.id;
+          const allowed = isThemeAllowed(theme.id);
           return (
             <div
               key={theme.id}
-              onClick={() => onSelectTheme(theme.id)}
-              className={`p-4 rounded-xl border cursor-pointer transition-all flex flex-col justify-between ${
-                isSelected
-                  ? 'bg-cyan-950/40 border-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.25)] ring-1 ring-cyan-400/60'
-                  : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
+              className={`rounded-xl border transition-all flex flex-col justify-between ${
+                !allowed
+                  ? 'bg-white/[0.02] border-white/10 opacity-55'
+                  : isSelected
+                    ? 'bg-cyan-950/40 border-cyan-400 shadow-[0_0_25px_rgba(6,182,212,0.25)] ring-1 ring-cyan-400/60'
+                    : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
               }`}
             >
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className={`p-2 rounded-lg ${isSelected ? 'bg-cyan-500/20' : 'bg-white/10'}`}>
-                      {theme.icon}
+              <button
+                type="button"
+                disabled={!allowed}
+                onClick={() => allowed && onSelectTheme(theme.id)}
+                className={`w-full text-left p-4 rounded-xl flex flex-col justify-between flex-1 ${
+                  allowed ? 'cursor-pointer' : 'cursor-not-allowed'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className={`p-2 rounded-lg ${isSelected ? 'bg-cyan-500/20' : 'bg-white/10'}`}>
+                        {theme.icon}
+                      </div>
+                      <span className="text-sm font-bold text-white">{theme.name}</span>
                     </div>
-                    <span className="text-sm font-bold text-white">{theme.name}</span>
+                    {!allowed ? (
+                      <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                    ) : isSelected ? (
+                      <div className="w-5 h-5 rounded-full bg-cyan-400 text-black flex items-center justify-center font-bold">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </div>
+                    ) : (
+                      <div className="w-5 h-5 rounded-full border border-white/20" />
+                    )}
                   </div>
-                  {isSelected ? (
-                    <div className="w-5 h-5 rounded-full bg-cyan-400 text-black flex items-center justify-center font-bold">
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
-                    </div>
+                  <p className="text-xs text-slate-300 leading-relaxed mb-2.5">{theme.desc}</p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  {!allowed ? (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-500/30">
+                      Requires High-End Profile
+                    </span>
+                  ) : theme.badge ? (
+                    <span className="text-[10px] font-mono tracking-wider px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
+                      {theme.badge}
+                    </span>
                   ) : (
-                    <div className="w-5 h-5 rounded-full border border-white/20" />
+                    <span />
                   )}
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed mb-2.5">{theme.desc}</p>
-              </div>
-
-              <div className="flex items-center justify-between gap-2">
-                {theme.badge ? (
-                  <span className="text-[10px] font-mono tracking-wider px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
-                    {theme.badge}
-                  </span>
-                ) : (
-                  <span />
-                )}
-                {isSelected && (
+              </button>
+              {isSelected && allowed && (
+                <div className="px-4 pb-3 -mt-1 flex justify-end">
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onGoToVisualizerSettings();
-                    }}
+                    onClick={onGoToVisualizerSettings}
                     className="text-[11px] text-cyan-300 hover:text-cyan-200 font-semibold flex items-center gap-1 cursor-pointer"
                   >
                     <span>Theme Settings</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           );
         })}

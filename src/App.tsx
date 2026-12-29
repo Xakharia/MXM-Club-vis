@@ -19,7 +19,8 @@ import {
   StrobeTriggerMode,
   LyricSourceType,
   LyricSourceStatus,
-  AudioSourceType
+  AudioSourceType,
+  TvPerformanceProfile
 } from './types/visualizer';
 import { AudioEngine } from './audio/AudioEngine';
 import { BUILT_IN_TRACKS } from './audio/clubTracks';
@@ -41,19 +42,33 @@ import { VolumeGestureOverlay } from './components/VolumeGestureOverlay';
 import { TMDancersOverlay } from './components/TMDancersOverlay';
 import { StrobeSafetyModal } from './components/StrobeSafetyModal';
 import { UnifiedSettingsModal, SettingsTabType } from './components/UnifiedSettingsModal';
+import { TVStartupWizard } from './components/TVStartupWizard';
 import { RemoteControlView } from './components/RemoteControlView';
 import {
   RemoteAction,
   RemoteClipMeta,
   RemotePresence,
   RemoteSyncedState,
+  RemoteTransportMode,
   createOrJoinTvRoom,
+  getClientId,
   getRemoteServerBaseUrl,
   getSavedTvPairCode,
   resolveRemoteUrl,
   sendRemoteUpdate,
+  startLocalWifiRemoteServer,
   subscribeRemoteRoom,
 } from './services/remoteControlService';
+import {
+  focusElement,
+  handleSpatialDpadKeyDown,
+  isBackKey,
+  isConfirmKey,
+  isDpadKey,
+  isTvModeEnabled,
+  loadSavedTvProfile,
+  saveTvProfile,
+} from './utils/tvRemoteNav';
 import { BpmCounterHud } from './components/BpmCounterHud';
 import { beatBreathingEffect } from './visuals/effects/BeatBreathingEffect';
 import { BeatRhythmConfig, DEFAULT_BEAT_RHYTHM_CONFIG } from './types/visualizer';
@@ -161,10 +176,8 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
 }
 
-// Detect Android TV / Smart TV browsers to apply TV-specific performance optimizations
-const IS_TV_DEVICE =
-  typeof navigator !== 'undefined' &&
-  /TV|Android.*TV|GoogleTV|BRAVIA|AFT|SHIELD|MiBOX|SmartTV|CrKey|Leanback/i.test(navigator.userAgent);
+// Detect Android TV / Smart TV mode (also supports ?tv=1 preview override)
+const IS_TV_MODE = isTvModeEnabled();
 
 // 6 Signature Club Presets
 const INITIAL_PRESETS: Preset[] = [
@@ -182,7 +195,7 @@ const INITIAL_PRESETS: Preset[] = [
     reducedFlashMode: false,
     blurAmount: 0,
     motionBlur: 0.25,
-    tmDancers: { ...DEFAULT_TM_CONFIG, tileCount: 3, showVisualizerBars: true, visualizerBarsMotionBlur: !IS_TV_DEVICE },
+    tmDancers: { ...DEFAULT_TM_CONFIG, tileCount: 3, showVisualizerBars: true, visualizerBarsMotionBlur: !IS_TV_MODE },
     isDefault: true,
   },
   {
@@ -268,6 +281,7 @@ const INITIAL_PRESETS: Preset[] = [
 ];
 
 export default function App() {
+  const appRootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fgCanvasRef = useRef<HTMLCanvasElement>(null);
   const audioEngineRef = useRef<AudioEngine | null>(null);
@@ -461,6 +475,13 @@ export default function App() {
       ? new URLSearchParams(window.location.search).get('remote') || ''
       : '';
   const [isPhoneRemoteMode, setIsPhoneRemoteMode] = useState<boolean>(Boolean(initialRemoteCode));
+  const [performanceProfile, setPerformanceProfile] = useState<TvPerformanceProfile>(() => loadSavedTvProfile());
+  const [showTvStartupWizard, setShowTvStartupWizard] = useState<boolean>(
+    () => IS_TV_MODE && !Boolean(initialRemoteCode)
+  );
+  const [remoteTransportMode, setRemoteTransportMode] = useState<RemoteTransportMode>('server-relay');
+  const [remoteApiBaseUrl, setRemoteApiBaseUrl] = useState<string>(() => getRemoteServerBaseUrl());
+  const [remoteQrBaseUrl, setRemoteQrBaseUrl] = useState<string>(() => getRemoteServerBaseUrl());
   const [remotePairingCode, setRemotePairingCode] = useState<string>(() => getSavedTvPairCode());
   const [remoteStatus, setRemoteStatus] = useState<'connected' | 'reconnecting' | 'error' | 'idle'>('idle');
   const [remotePresence, setRemotePresence] = useState<RemotePresence>({
@@ -474,7 +495,13 @@ export default function App() {
   const remoteUnsubscribeRef = useRef<(() => void) | null>(null);
   const lastSoundTimeRef = useRef<number>(performance.now());
   const remoteCodeRef = useRef<string>(remotePairingCode);
+  const remoteApiBaseUrlRef = useRef<string>(remoteApiBaseUrl);
+  const performanceProfileRef = useRef<TvPerformanceProfile>(performanceProfile);
+  const showTvStartupWizardRef = useRef<boolean>(showTvStartupWizard);
   remoteCodeRef.current = remotePairingCode;
+  remoteApiBaseUrlRef.current = remoteApiBaseUrl;
+  performanceProfileRef.current = performanceProfile;
+  showTvStartupWizardRef.current = showTvStartupWizard;
 
   // Render loop refs to decouple RAF from high-frequency React state
   const featuresRef = useRef<MusicFeatures>(features);
@@ -521,7 +548,7 @@ export default function App() {
       clearTimeout(hideControlsTimerRef.current);
     }
     hideControlsTimerRef.current = window.setTimeout(() => {
-      if (!isSettingsOpenRef.current && !showStrobeModalRef.current) {
+      if (!isSettingsOpenRef.current && !showStrobeModalRef.current && !showTvStartupWizardRef.current) {
         setControlsVisible(false);
       }
       setUserInteracting(false);
@@ -530,24 +557,24 @@ export default function App() {
 
   // Trigger initial 3-second auto-fade timer on mount and when closing modals
   useEffect(() => {
-    if (!isSettingsOpen && !showStrobeSafetyModal) {
+    if (!isSettingsOpen && !showStrobeSafetyModal && !showTvStartupWizard) {
       resetActivityTimer();
     } else if (hideControlsTimerRef.current) {
       clearTimeout(hideControlsTimerRef.current);
       setControlsVisible(true);
     }
-  }, [isSettingsOpen, showStrobeSafetyModal, resetActivityTimer]);
+  }, [isSettingsOpen, showStrobeSafetyModal, showTvStartupWizard, resetActivityTimer]);
 
   // Screen click reveals controls and resets the 3s inactivity fade timer
   const handleScreenClick = () => {
-    if (isSettingsOpen || showStrobeSafetyModal) return;
+    if (isSettingsOpen || showStrobeSafetyModal || showTvStartupWizard) return;
     resetActivityTimer();
   };
 
   // Initialize AudioEngine (throttle React re-renders on TV while keeping featuresRef real-time)
   useEffect(() => {
     let lastReactFeatureUpdate = 0;
-    const minFeatureIntervalMs = IS_TV_DEVICE ? 85 : 42;
+    const minFeatureIntervalMs = IS_TV_MODE ? 85 : 42;
 
     const engine = new AudioEngine({
       onFeaturesUpdate: (feat) => {
@@ -755,6 +782,74 @@ export default function App() {
     }
   }, [currentTime, activeLyrics, lyricsEnabled]);
 
+  // Apply TV performance profile (Slow / Standard / High-End)
+  const applyPerformanceProfile = useCallback((profile: TvPerformanceProfile) => {
+    saveTvProfile(profile);
+    setPerformanceProfile(profile);
+    if (profile === 'slow') {
+      setTheme('tm_dancers');
+      setTmConfig((prev) => ({
+        ...prev,
+        tileCount: 2,
+        zoomMode: 'off',
+        showVisualizerBars: false,
+        visualizerBarsMotionBlur: false,
+      }));
+      setMotionBlur(0);
+      setBlurAmount(0);
+      setStrobeEnabled(false);
+      setBeatRhythmConfig((prev) => ({ ...prev, enabled: false }));
+      setFpsLimit(30);
+    } else if (profile === 'standard') {
+      setTheme('tm_dancers');
+      setTmConfig((prev) => ({
+        ...prev,
+        tileCount: 2,
+        showVisualizerBars: true,
+        visualizerBarsStyle:
+          prev.visualizerBarsStyle === 'glow_pillars' ? 'spectrum' : prev.visualizerBarsStyle,
+        visualizerBarsMotionBlur: false,
+      }));
+      setMotionBlur(0);
+      setBlurAmount(0);
+      setFpsLimit(30);
+    }
+  }, []);
+
+  // Apply TV performance profile (Slow / Standard / High-End)
+  const applyPerformanceProfile = useCallback((profile: TvPerformanceProfile) => {
+    saveTvProfile(profile);
+    setPerformanceProfile(profile);
+    if (profile === 'slow') {
+      setTheme('tm_dancers');
+      setTmConfig((prev) => ({
+        ...prev,
+        tileCount: 2,
+        zoomMode: 'off',
+        showVisualizerBars: false,
+        visualizerBarsMotionBlur: false,
+      }));
+      setMotionBlur(0);
+      setBlurAmount(0);
+      setStrobeEnabled(false);
+      setBeatRhythmConfig((prev) => ({ ...prev, enabled: false }));
+      setFpsLimit(30);
+    } else if (profile === 'standard') {
+      setTheme('tm_dancers');
+      setTmConfig((prev) => ({
+        ...prev,
+        tileCount: 2,
+        showVisualizerBars: true,
+        visualizerBarsStyle:
+          prev.visualizerBarsStyle === 'glow_pillars' ? 'spectrum' : prev.visualizerBarsStyle,
+        visualizerBarsMotionBlur: false,
+      }));
+      setMotionBlur(0);
+      setBlurAmount(0);
+      setFpsLimit(30);
+    }
+  }, []);
+
   // Apply a Preset
   const applyPreset = (p: Preset) => {
     const safeTheme = (p.theme as string) === 'bass_video' ? 'tm_dancers' : p.theme;
@@ -945,7 +1040,8 @@ export default function App() {
 
     // Direct resize handler ensuring landscape orientation change never deadlocks
     const handleResize = () => {
-      const dpr = IS_TV_DEVICE ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+      const useLowDpr = IS_TV_MODE || performanceProfileRef.current !== 'high';
+      const dpr = useLowDpr ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       const w = window.innerWidth;
       const h = window.innerHeight;
       const canvas = canvasRef.current;
@@ -997,8 +1093,10 @@ export default function App() {
         lastFrameTimeRef.current = now;
         const elapsedTime = (now - startTimeRef.current) / 1000;
 
-        // Cap DPR to 1 on Android TV to cut pixel fill cost by 2x-4x
-        const dpr = IS_TV_DEVICE ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+        // Cap DPR to 1 on Android TV / non-high profiles to cut pixel fill cost by 2x-4x
+        const activeProfile = performanceProfileRef.current;
+        const useTvLowCost = IS_TV_MODE || activeProfile !== 'high';
+        const dpr = useTvLowCost ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
         const displayWidth = window.innerWidth;
         const displayHeight = window.innerHeight;
 
@@ -1086,12 +1184,26 @@ export default function App() {
         }
 
         const fgCanvas = fgCanvasRef.current;
-        const isBarsActive = tmConfigRef.current.showVisualizerBars !== false;
+        const isSlowProfile = activeProfile === 'slow';
+        const isBarsActive = !isSlowProfile && tmConfigRef.current.showVisualizerBars !== false;
         const isFrontLayer = tmConfigRef.current.visualizerBarsLayer === 'front';
+        const safeBarStyle =
+          activeProfile === 'standard' && tmConfigRef.current.visualizerBarsStyle === 'glow_pillars'
+            ? 'spectrum'
+            : (tmConfigRef.current.visualizerBarsStyle || 'spectrum');
+        const safeBarMotionBlur =
+          activeProfile === 'high' && tmConfigRef.current.visualizerBarsMotionBlur !== false;
 
         // In Video Dancers Theme:
         if (isVideoTheme) {
-          if (isBarsActive) {
+          if (isSlowProfile) {
+            // Slow TV profile: skip all music visualizer rendering to maximize video decode smoothness
+            if (fgCanvas && fgCanvasHasContent) {
+              if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
+              cachedFgCtx?.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
+              fgCanvasHasContent = false;
+            }
+          } else if (isBarsActive) {
             if (isFrontLayer && fgCanvas) {
               if (!cachedFgCtx) cachedFgCtx = fgCanvas.getContext('2d');
               const fgCtx = cachedFgCtx;
@@ -1111,11 +1223,11 @@ export default function App() {
                   displayWidth,
                   displayHeight,
                   currentFeatures,
-                  tmConfigRef.current.visualizerBarsStyle || 'spectrum',
+                  safeBarStyle,
                   intensityRef.current,
-                  tmConfigRef.current.visualizerBarsMotionBlur !== false,
+                  safeBarMotionBlur,
                   tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65,
-                  IS_TV_DEVICE
+                  useTvLowCost
                 );
                 fgCtx.restore();
                 fgCanvasHasContent = true;
@@ -1133,11 +1245,11 @@ export default function App() {
                 displayWidth,
                 displayHeight,
                 currentFeatures,
-                tmConfigRef.current.visualizerBarsStyle || 'spectrum',
+                safeBarStyle,
                 intensityRef.current,
-                tmConfigRef.current.visualizerBarsMotionBlur !== false,
+                safeBarMotionBlur,
                 tmConfigRef.current.visualizerBarsMotionBlurAmount ?? 0.65,
-                IS_TV_DEVICE
+                useTvLowCost
               );
             }
           } else if (fgCanvas && fgCanvasHasContent) {
@@ -1172,7 +1284,7 @@ export default function App() {
             breathData.activeColor,
             beatRhythmRef.current,
             breathData.breathPhase,
-            IS_TV_DEVICE
+            useTvLowCost
           );
         }
 
@@ -1386,23 +1498,80 @@ export default function App() {
     }
   }, [resetActivityTimer]);
 
+  const buildRemoteStateRef = useRef(buildRemoteStateSnapshot);
+  buildRemoteStateRef.current = buildRemoteStateSnapshot;
+  const handleRemoteActionRef = useRef(handleRemoteAction);
+  handleRemoteActionRef.current = handleRemoteAction;
+  const handleReceivedRemoteClipRef = useRef(handleReceivedRemoteClip);
+  handleReceivedRemoteClipRef.current = handleReceivedRemoteClip;
+
   const connectTvRemoteRoom = useCallback(async (preferredCode?: string) => {
     if (isPhoneRemoteMode) return;
-    const baseUrl = getRemoteServerBaseUrl();
-    if (!baseUrl) {
-      setRemoteStatus('idle');
-      setRemoteServerError('Set your hosted Server URL below to enable Phone-to-TV pairing on this APK.');
-      return;
-    }
 
     if (remoteUnsubscribeRef.current) {
       remoteUnsubscribeRef.current();
       remoteUnsubscribeRef.current = null;
     }
 
+    // 1. Inside Android TV APK: start embedded offline local WiFi server (no internet needed)
+    const localServer = await startLocalWifiRemoteServer(preferredCode);
+    if (localServer) {
+      setRemoteTransportMode('local-wifi');
+      setRemoteApiBaseUrl(localServer.apiUrl);
+      setRemoteQrBaseUrl(localServer.lanUrl || localServer.apiUrl);
+      setRemotePairingCode(localServer.code);
+      setRemoteServerError(
+        localServer.lanUrl
+          ? ''
+          : 'Connect this TV to WiFi so your phone can reach it on the local network.'
+      );
+      setRemoteStatus('connected');
+
+      sendRemoteUpdate(
+        localServer.code,
+        { patch: buildRemoteStateRef.current() },
+        localServer.apiUrl
+      ).catch(() => {});
+
+      remoteUnsubscribeRef.current = subscribeRemoteRoom(
+        localServer.code,
+        'tv',
+        {
+          onSync: (data) => {
+            setRemotePresence(data.presence);
+            setRemoteStatus('connected');
+          },
+          onStateUpdated: (data) => applyRemotePatch(data.patch),
+          onAction: (data) => handleRemoteActionRef.current(data.action),
+          onClipAdded: (clip) => handleReceivedRemoteClipRef.current(clip, localServer.apiUrl),
+          onClipRemoved: (clipId) => {
+            setDancerClips((prev) => prev.filter((c) => c.id !== clipId));
+          },
+          onPresence: (p) => setRemotePresence(p),
+          onConnectionChange: (s) => setRemoteStatus(s),
+        },
+        localServer.apiUrl,
+        getClientId(),
+        'polling'
+      );
+      return;
+    }
+
+    // 2. Web browser fallback: use hosted server relay (browsers cannot host LAN TCP servers)
+    const baseUrl = getRemoteServerBaseUrl();
+    setRemoteTransportMode('server-relay');
+    setRemoteApiBaseUrl(baseUrl);
+    setRemoteQrBaseUrl(baseUrl);
+
+    if (!baseUrl) {
+      setRemoteStatus('idle');
+      setRemoteServerError('Set your hosted Server URL below to enable Phone-to-TV pairing.');
+      return;
+    }
+
     try {
       setRemoteServerError('');
-      const created = await createOrJoinTvRoom(preferredCode, buildRemoteStateSnapshot(), baseUrl);
+      const created = await createOrJoinTvRoom(preferredCode, buildRemoteStateRef.current(), baseUrl);
       setRemotePairingCode(created.code);
       setRemotePresence(created.presence);
       setRemoteStatus('connected');
@@ -1416,21 +1585,23 @@ export default function App() {
             setRemoteStatus('connected');
           },
           onStateUpdated: (data) => applyRemotePatch(data.patch),
-          onAction: (data) => handleRemoteAction(data.action),
-          onClipAdded: (clip) => handleReceivedRemoteClip(clip, baseUrl),
+          onAction: (data) => handleRemoteActionRef.current(data.action),
+          onClipAdded: (clip) => handleReceivedRemoteClipRef.current(clip, baseUrl),
           onClipRemoved: (clipId) => {
             setDancerClips((prev) => prev.filter((c) => c.id !== clipId));
           },
           onPresence: (p) => setRemotePresence(p),
           onConnectionChange: (s) => setRemoteStatus(s),
         },
-        baseUrl
+        baseUrl,
+        getClientId(),
+        'sse'
       );
     } catch (err: any) {
       setRemoteStatus('error');
       setRemoteServerError(err?.message || 'Could not reach remote relay server.');
     }
-  }, [isPhoneRemoteMode, applyRemotePatch, handleRemoteAction, handleReceivedRemoteClip]);
+  }, [isPhoneRemoteMode, applyRemotePatch]);
 
   // Connect TV pairing room on mount / when server URL updates
   useEffect(() => {
@@ -1447,7 +1618,7 @@ export default function App() {
   // Push local TV state updates to paired phones (debounced, skipping echoed remote updates)
   useEffect(() => {
     if (isPhoneRemoteMode || !remotePairingCode || isRemoteUpdateRef.current) return;
-    const baseUrl = getRemoteServerBaseUrl();
+    const baseUrl = remoteApiBaseUrlRef.current || getRemoteServerBaseUrl();
     if (!baseUrl) return;
     const timer = window.setTimeout(() => {
       sendRemoteUpdate(remotePairingCode, { patch: buildRemoteStateSnapshot() }, baseUrl).catch(() => {});
@@ -1455,36 +1626,103 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [isPhoneRemoteMode, remotePairingCode, buildRemoteStateSnapshot]);
 
+  // Android TV native Back & Menu bridge
+  useEffect(() => {
+    const win = window as any;
+    win.__clubvizHandleBack = () => {
+      if (showStrobeModalRef.current) {
+        setShowStrobeSafetyModal(false);
+        return true;
+      }
+      if (showTvStartupWizardRef.current) {
+        setShowTvStartupWizard(false);
+        return true;
+      }
+      if (isSettingsOpenRef.current) {
+        setIsSettingsOpen(false);
+        return true;
+      }
+      if (controlsVisibleRef.current) {
+        setControlsVisible(false);
+        setUserInteracting(false);
+        return true;
+      }
+      return false;
+    };
+    const handleMenuEvent = () => {
+      openSettings('visualizer');
+    };
+    window.addEventListener('clubviz-open-settings', handleMenuEvent);
+    return () => {
+      delete win.__clubvizHandleBack;
+      window.removeEventListener('clubviz-open-settings', handleMenuEvent);
+    };
+  }, [openSettings]);
+
   // Android TV D-pad & Desktop Keyboard Shortcuts
   useEffect(() => {
+    const focusDefaultHudButton = () => {
+      const btn = appRootRef.current?.querySelector<HTMLElement>('[data-tv-hud-default="true"]');
+      if (btn) focusElement(btn);
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
         return;
       }
 
+      // Let active modals handle their own D-pad & Back navigation
+      if (showTvStartupWizardRef.current || isSettingsOpenRef.current || showStrobeModalRef.current) {
+        return;
+      }
+
+      const wasVisible = controlsVisibleRef.current;
       resetActivityTimer();
 
-      // Back / Escape closes modals first, or hides HUD when already on visualizer
-      if (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack' || e.key === 'BrowserBack') {
-        if (showStrobeModalRef.current) {
+      // Back / Escape hides HUD when on visualizer
+      if (isBackKey(e.key)) {
+        if (wasVisible) {
           e.preventDefault();
-          setShowStrobeSafetyModal(false);
-          return;
-        }
-        if (isSettingsOpenRef.current) {
-          e.preventDefault();
-          setIsSettingsOpen(false);
-          return;
-        }
-        if (controlsVisibleRef.current) {
           setControlsVisible(false);
           setUserInteracting(false);
         }
         return;
       }
 
-      // Let native focus navigation handle D-pad keys while Settings modal is open
-      if (isSettingsOpenRef.current || showStrobeModalRef.current) {
+      // D-pad arrows: wake HUD & focus Settings if hidden; spatially navigate ALL HUD buttons if visible
+      if (isDpadKey(e.key)) {
+        if (!wasVisible) {
+          e.preventDefault();
+          window.setTimeout(focusDefaultHudButton, 40);
+          return;
+        }
+        if (handleSpatialDpadKeyDown(e, appRootRef.current)) {
+          return;
+        }
+      }
+
+      if (isConfirmKey(e.key, e.code)) {
+        const active = document.activeElement as HTMLElement | null;
+        if (!wasVisible) {
+          e.preventDefault();
+          window.setTimeout(focusDefaultHudButton, 40);
+          return;
+        }
+        if (active && active !== document.body && appRootRef.current?.contains(active)) {
+          // Let native <button> handle Enter; trigger custom role buttons
+          const role = active.getAttribute('role');
+          if (role === 'button' || role === 'switch') {
+            e.preventDefault();
+            active.click();
+          }
+          return;
+        }
+        e.preventDefault();
+        openSettings('visualizer');
         return;
       }
 
@@ -1493,31 +1731,6 @@ export default function App() {
         case 'MediaPlayPause':
           e.preventDefault();
           audioEngineRef.current?.togglePlay();
-          break;
-        case 'Enter':
-        case 'NumpadEnter':
-          e.preventDefault();
-          if (controlsVisibleRef.current) {
-            openSettings('visualizer');
-          } else {
-            resetActivityTimer();
-          }
-          break;
-        case 'ArrowRight':
-          e.preventDefault();
-          handleSwipeTheme('next');
-          break;
-        case 'ArrowLeft':
-          e.preventDefault();
-          handleSwipeTheme('prev');
-          break;
-        case 'ArrowUp':
-          e.preventDefault();
-          handleVolumeChange(Math.min(1, Math.round((volumeRef.current + 0.05) * 20) / 20));
-          break;
-        case 'ArrowDown':
-          e.preventDefault();
-          handleVolumeChange(Math.max(0, Math.round((volumeRef.current - 0.05) * 20) / 20));
           break;
         case 'MediaTrackNext':
           audioEngineRef.current?.nextTrack();
@@ -1629,8 +1842,30 @@ export default function App() {
     );
   }
 
+  const effectiveTmConfig: TMDancersConfig =
+    performanceProfile === 'slow'
+      ? {
+          ...tmConfig,
+          tileCount: Math.min(2, tmConfig.tileCount) as 1 | 2 | 3,
+          zoomMode: 'off',
+          showVisualizerBars: false,
+          visualizerBarsMotionBlur: false,
+        }
+      : performanceProfile === 'standard'
+        ? {
+            ...tmConfig,
+            tileCount: Math.min(2, tmConfig.tileCount) as 1 | 2 | 3,
+            visualizerBarsStyle:
+              tmConfig.visualizerBarsStyle === 'glow_pillars'
+                ? 'spectrum'
+                : tmConfig.visualizerBarsStyle,
+            visualizerBarsMotionBlur: false,
+          }
+        : tmConfig;
+
   return (
     <div
+      ref={appRootRef}
       onClick={handleScreenClick}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
@@ -1663,7 +1898,7 @@ export default function App() {
       {/* Video Dancers Portrait Tiles Layer */}
       {isVideoThemeActive && (
         <TMDancersOverlay
-          config={tmConfig}
+          config={effectiveTmConfig}
           clips={dancerClips}
           features={features}
           trackId={currentTrack.id}
@@ -1681,7 +1916,10 @@ export default function App() {
       <canvas
         ref={fgCanvasRef}
         className={`fixed inset-0 pointer-events-none z-15 transition-opacity duration-300 ${
-          isVideoThemeActive && tmConfig.showVisualizerBars !== false && tmConfig.visualizerBarsLayer === 'front'
+          isVideoThemeActive &&
+          performanceProfile !== 'slow' &&
+          effectiveTmConfig.showVisualizerBars !== false &&
+          effectiveTmConfig.visualizerBarsLayer === 'front'
             ? 'opacity-100'
             : 'opacity-0'
         }`}
@@ -1731,6 +1969,25 @@ export default function App() {
         }`}
       >
         <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowTvStartupWizard(true);
+          }}
+          title="TV Setup & Performance Profile"
+          className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/50 hover:bg-black/80 border border-white/20 hover:border-emerald-400/70 text-xs font-semibold text-emerald-300 hover:text-white backdrop-blur-md transition-all shadow-xl cursor-pointer"
+        >
+          <span>
+            {performanceProfile === 'slow'
+              ? 'Slow TV'
+              : performanceProfile === 'standard'
+                ? 'Standard TV'
+                : 'High-End'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             openSettings('remote');
@@ -1742,6 +1999,8 @@ export default function App() {
         </button>
 
         <button
+          type="button"
+          data-tv-hud-default="true"
           onClick={(e) => {
             e.stopPropagation();
             openSettings('visualizer');
@@ -1754,6 +2013,7 @@ export default function App() {
         </button>
 
         <button
+          type="button"
           onClick={(e) => {
             e.stopPropagation();
             toggleFullscreen();
@@ -1888,12 +2148,18 @@ export default function App() {
         visible={controlsVisible}
       />
 
-      {/* Unified 3-Tab Settings Menu (Input | Theme | Visualizer Settings) */}
+      {/* Unified 4-Tab Settings Menu (Input | Theme | Visualizer Settings | TV Remote) */}
       <UnifiedSettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         activeTab={settingsTab}
         onChangeTab={setSettingsTab}
+        performanceProfile={performanceProfile}
+        onChangePerformanceProfile={applyPerformanceProfile}
+        onOpenTvSetupWizard={() => {
+          setIsSettingsOpen(false);
+          setShowTvStartupWizard(true);
+        }}
         // Input Tab Props
         sourceType={currentTrack.sourceType}
         sourceStatus={sourceStatus}
@@ -1919,6 +2185,8 @@ export default function App() {
         onSelectTheme={(t) => setTheme(t)}
         // TV Remote Tab Props
         remotePairingCode={remotePairingCode}
+        remoteBaseUrl={remoteQrBaseUrl}
+        remoteTransportMode={remoteTransportMode}
         remoteStatus={remoteStatus}
         remotePresence={remotePresence}
         remoteServerError={remoteServerError}
@@ -1998,6 +2266,42 @@ export default function App() {
         onSaveCurrentAsPreset={handleSavePreset}
         onSetDefaultPreset={handleSetDefaultPreset}
         onDeletePreset={handleDeletePreset}
+      />
+
+      {/* TV Startup Wizard (asks Performance Profile first, then local WiFi QR / PIN pairing) */}
+      <TVStartupWizard
+        isOpen={showTvStartupWizard}
+        initialProfile={performanceProfile}
+        pairingCode={remotePairingCode}
+        remoteBaseUrl={remoteQrBaseUrl}
+        remoteTransportMode={remoteTransportMode}
+        remoteStatus={remoteStatus}
+        remotePresence={remotePresence}
+        remoteError={remoteServerError}
+        onSelectProfile={applyPerformanceProfile}
+        onRegenerateCode={() => {
+          const fresh = String(Math.floor(100000 + Math.random() * 900000));
+          connectTvRemoteRoom(fresh);
+        }}
+        onFinish={() => setShowTvStartupWizard(false)}
+      />
+
+      {/* TV Startup Wizard (asks Performance Profile first, then local WiFi QR / PIN pairing) */}
+      <TVStartupWizard
+        isOpen={showTvStartupWizard}
+        initialProfile={performanceProfile}
+        pairingCode={remotePairingCode}
+        remoteBaseUrl={remoteQrBaseUrl}
+        remoteTransportMode={remoteTransportMode}
+        remoteStatus={remoteStatus}
+        remotePresence={remotePresence}
+        remoteError={remoteServerError}
+        onSelectProfile={applyPerformanceProfile}
+        onRegenerateCode={() => {
+          const fresh = String(Math.floor(100000 + Math.random() * 900000));
+          connectTvRemoteRoom(fresh);
+        }}
+        onFinish={() => setShowTvStartupWizard(false)}
       />
 
       {/* Strobe Safety Modal (overlays above Settings if triggered for the first time) */}

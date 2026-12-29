@@ -52,12 +52,13 @@ export const BpmCounterHud: React.FC<BpmCounterHudProps> = ({
   }[config.cadence];
 
   return (
-    <div
+    <button
+      type="button"
       onClick={onOpenControlBar}
-      className={`fixed top-4 left-1/2 -translate-x-1/2 z-30 transition-all duration-300 cursor-pointer select-none group ${
-        visible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4 pointer-events-none'
+      className={`fixed top-4 left-1/2 -translate-x-1/2 z-30 transition-all duration-300 cursor-pointer select-none group rounded-2xl ${
+        visible ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 -translate-y-4 pointer-events-none'
       }`}
-      title="Click to open Beat & Breathing Rhythm Controls"
+      title="Open Beat & Breathing Rhythm Controls"
     >
       <div
         className="flex items-center gap-3 px-4 py-2 rounded-2xl bg-black/80 hover:bg-black/90 border border-white/20 hover:border-cyan-400/80 backdrop-blur-xl shadow-2xl transition-all group-hover:scale-105"
@@ -152,6 +153,6 @@ export const BpmCounterHud: React.FC<BpmCounterHudProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </button>
   );
 };

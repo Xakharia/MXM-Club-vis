@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
+import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -50,11 +51,20 @@ interface RemoteSSEClient {
   res: express.Response;
 }
 
+interface RemoteEventRecord {
+  seq: number;
+  event: string;
+  payload: unknown;
+}
+
 interface RemoteRoom {
   code: string;
   state: Record<string, any>;
   clips: RemoteClipMeta[];
   clients: Set<RemoteSSEClient>;
+  events: RemoteEventRecord[];
+  seq: number;
+  activePollers: Map<string, { role: 'tv' | 'phone'; lastSeen: number }>;
   createdAt: number;
   lastActivityAt: number;
 }
@@ -103,6 +113,9 @@ function getOrCreateRoom(requestedCode?: string): RemoteRoom {
     state: {},
     clips: [],
     clients: new Set(),
+    events: [],
+    seq: 0,
+    activePollers: new Map(),
     createdAt: Date.now(),
     lastActivityAt: Date.now(),
   };
@@ -111,16 +124,25 @@ function getOrCreateRoom(requestedCode?: string): RemoteRoom {
 }
 
 function getPresence(room: RemoteRoom) {
-  let tvCount = 0;
-  let phoneCount = 0;
+  const now = Date.now();
+  const tvIds = new Set<string>();
+  const phoneIds = new Set<string>();
   for (const client of room.clients) {
-    if (client.role === 'tv') tvCount++;
-    else phoneCount++;
+    if (client.role === 'tv') tvIds.add(client.id);
+    else phoneIds.add(client.id);
+  }
+  for (const [id, info] of room.activePollers.entries()) {
+    if (now - info.lastSeen > 8000) {
+      room.activePollers.delete(id);
+      continue;
+    }
+    if (info.role === 'tv') tvIds.add(id);
+    else phoneIds.add(id);
   }
   return {
-    tvConnected: tvCount > 0,
-    tvCount,
-    phoneCount,
+    tvConnected: tvIds.size > 0,
+    tvCount: tvIds.size,
+    phoneCount: phoneIds.size,
   };
 }
 
@@ -130,6 +152,11 @@ function serializeClip(clip: RemoteClipMeta) {
 }
 
 function broadcast(room: RemoteRoom, event: string, payload: unknown, excludeClientId?: string) {
+  room.seq += 1;
+  room.events.push({ seq: room.seq, event, payload });
+  if (room.events.length > 100) {
+    room.events.splice(0, room.events.length - 100);
+  }
   const data = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const client of room.clients) {
     if (excludeClientId && client.id === excludeClientId) continue;
@@ -247,6 +274,35 @@ app.get('/api/remote/stream', (req, res) => {
     room.clients.delete(client);
     room.lastActivityAt = Date.now();
     broadcast(room, 'presence', getPresence(room));
+  });
+});
+
+// Lightweight polling endpoint (matches the embedded Android TV local WiFi server)
+app.get('/api/remote/poll', (req, res) => {
+  const code = normalizeCode(req.query.code);
+  const role: 'tv' | 'phone' = req.query.role === 'tv' ? 'tv' : 'phone';
+  const clientId = String(req.query.clientId || '');
+  const since = Number(req.query.since || 0);
+
+  if (code.length !== 6) {
+    return res.status(400).json({ error: 'Valid 6-digit pairing code is required.' });
+  }
+  const room = role === 'tv' ? getOrCreateRoom(code) : remoteRooms.get(code);
+  if (!room) {
+    return res.status(404).json({ error: 'Pairing code not found.' });
+  }
+  if (clientId) {
+    room.activePollers.set(clientId, { role, lastSeen: Date.now() });
+  }
+  room.lastActivityAt = Date.now();
+  const events = room.events.filter((ev) => ev.seq > since);
+  return res.json({
+    code: room.code,
+    seq: room.seq,
+    state: room.state,
+    clips: room.clips.map(serializeClip),
+    presence: getPresence(room),
+    events,
   });
 });
 
@@ -371,36 +427,88 @@ app.post('/api/remote/upload-video', (req, res) => {
       return res.status(400).json({ error: 'Empty file received.' });
     }
 
-    const clip: RemoteClipMeta = {
-      id: clipId,
-      name: safeName,
-      type: extInfo.type,
-      mimeType: extInfo.mime,
-      ext: safeExt,
-      fileSize: bytesWritten,
-      tileIndex,
-      url: `/api/remote/video/${code}/${clipId}`,
-      filePath,
-      createdAt: Date.now(),
-    };
+    const finalizeClip = (finalPath: string, finalMime: string, finalExt: string, finalSize: number) => {
+      const clip: RemoteClipMeta = {
+        id: clipId,
+        name: safeName,
+        type: extInfo.type,
+        mimeType: finalMime,
+        ext: finalExt,
+        fileSize: finalSize,
+        tileIndex,
+        url: `/api/remote/video/${code}/${clipId}`,
+        filePath: finalPath,
+        createdAt: Date.now(),
+      };
 
-    room.clips.unshift(clip);
-    // Keep at most 20 uploaded clips per room to prevent unbounded disk usage
-    while (room.clips.length > 20) {
-      const oldest = room.clips.pop();
-      if (oldest) {
-        try {
-          fs.unlinkSync(oldest.filePath);
-        } catch {
-          // ignore
+      room.clips.unshift(clip);
+      // Keep at most 20 uploaded clips per room to prevent unbounded disk usage
+      while (room.clips.length > 20) {
+        const oldest = room.clips.pop();
+        if (oldest) {
+          try {
+            fs.unlinkSync(oldest.filePath);
+          } catch {
+            // ignore
+          }
         }
       }
-    }
-    room.lastActivityAt = Date.now();
+      room.lastActivityAt = Date.now();
 
-    const publicClip = serializeClip(clip);
-    broadcast(room, 'clip:added', { clip: publicClip });
-    return res.status(201).json({ ok: true, clip: publicClip });
+      const publicClip = serializeClip(clip);
+      broadcast(room, 'clip:added', { clip: publicClip });
+      return res.status(201).json({ ok: true, clip: publicClip });
+    };
+
+    // Transcode uploaded videos to TV-universal H.264 Baseline yuv420p max 720p when ffmpeg is available
+    if (extInfo.type === 'video') {
+      const transcodedPath = path.join(roomDir, `${clipId}-tv.mp4`);
+      execFile(
+        'ffmpeg',
+        [
+          '-y',
+          '-i', filePath,
+          '-vf', "scale='if(gt(iw,ih),min(720,iw),-2)':'if(gt(iw,ih),-2,min(720,ih))',format=yuv420p",
+          '-c:v', 'libx264',
+          '-profile:v', 'baseline',
+          '-level', '3.1',
+          '-preset', 'veryfast',
+          '-crf', '25',
+          '-maxrate', '1600k',
+          '-bufsize', '3200k',
+          '-color_primaries', 'bt709',
+          '-color_trc', 'bt709',
+          '-colorspace', 'bt709',
+          '-an',
+          '-movflags', '+faststart',
+          transcodedPath,
+        ],
+        { timeout: 45000 },
+        (err) => {
+          if (!err && fs.existsSync(transcodedPath)) {
+            try {
+              const stat = fs.statSync(transcodedPath);
+              if (stat.size > 0) {
+                fs.unlinkSync(filePath);
+                finalizeClip(transcodedPath, 'video/mp4', '.mp4', stat.size);
+                return;
+              }
+            } catch {
+              // fallback to raw upload below
+            }
+          }
+          try {
+            if (fs.existsSync(transcodedPath)) fs.unlinkSync(transcodedPath);
+          } catch {
+            // ignore
+          }
+          finalizeClip(filePath, extInfo.mime, safeExt, bytesWritten);
+        }
+      );
+      return;
+    }
+
+    finalizeClip(filePath, extInfo.mime, safeExt, bytesWritten);
   });
 
   req.pipe(writeStream);

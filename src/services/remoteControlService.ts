@@ -143,6 +143,67 @@ export function buildPhoneRemoteLink(code: string, baseUrl = getRemoteServerBase
   return `${origin}/?remote=${encodeURIComponent(code)}`;
 }
 
+export type RemoteTransportMode = 'local-wifi' | 'server-relay';
+
+export interface LocalServerInfo {
+  apiUrl: string; // e.g. http://127.0.0.1:8765 (for TV WebView requests)
+  lanUrl: string; // e.g. http://192.168.1.42:8765 (for phone QR code)
+  ip: string;
+  port: number;
+  code: string;
+}
+
+interface NativeLocalServerPlugin {
+  start(options?: { code?: string; port?: number }): Promise<LocalServerInfo>;
+  getInfo(): Promise<LocalServerInfo>;
+  stop(): Promise<void>;
+}
+
+function getNativeLocalServerPlugin(): NativeLocalServerPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (window as any).Capacitor;
+  const plugin = cap?.Plugins?.LocalRemoteServer;
+  if (plugin && typeof plugin.start === 'function') {
+    return plugin as NativeLocalServerPlugin;
+  }
+  return null;
+}
+
+export function isPrivateLanOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname;
+  return (
+    /^192\.168\./.test(h) ||
+    /^10\./.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    h === '127.0.0.1' ||
+    h.endsWith('.local')
+  );
+}
+
+export async function startLocalWifiRemoteServer(
+  preferredCode?: string
+): Promise<LocalServerInfo | null> {
+  const plugin = getNativeLocalServerPlugin();
+  if (!plugin) return null;
+  try {
+    const info = await plugin.start({
+      code: preferredCode || undefined,
+      port: 8765,
+    });
+    if (info && info.apiUrl) {
+      return {
+        ...info,
+        apiUrl: info.apiUrl.replace(/\/+$/, ''),
+        lanUrl: (info.lanUrl || '').replace(/\/+$/, ''),
+      };
+    }
+  } catch (err) {
+    console.warn('Local WiFi server plugin failed to start:', err);
+  }
+  return null;
+}
+
 export async function createOrJoinTvRoom(
   preferredCode?: string,
   initialState?: RemoteSyncedState,
@@ -293,9 +354,100 @@ export function subscribeRemoteRoom(
   role: 'tv' | 'phone',
   handlers: StreamHandlers,
   baseUrl = getRemoteServerBaseUrl(),
-  clientId = getClientId()
+  clientId = getClientId(),
+  transport: 'sse' | 'polling' = 'sse'
 ): () => void {
   if (!baseUrl || !code) return () => {};
+
+  if (transport === 'polling') {
+    let cancelled = false;
+    let timer: number | null = null;
+    let seq = 0;
+    let synced = false;
+
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const url = `${baseUrl}/api/remote/poll?code=${encodeURIComponent(code)}&role=${role}&clientId=${encodeURIComponent(clientId)}&since=${seq}`;
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (!synced) {
+          synced = true;
+          seq = typeof data.seq === 'number' ? data.seq : 0;
+          handlers.onSync?.({
+            code: data.code || code,
+            state: data.state || {},
+            clips: data.clips || [],
+            presence: data.presence || { tvConnected: false, tvCount: 0, phoneCount: 0 },
+          });
+          handlers.onConnectionChange?.('connected');
+        } else {
+          if (data.presence) {
+            handlers.onPresence?.(data.presence);
+          }
+          const events = Array.isArray(data.events) ? data.events : [];
+          for (const ev of events) {
+            if (typeof ev?.seq === 'number' && ev.seq > seq) {
+              seq = ev.seq;
+            }
+            const payload = ev?.payload;
+            switch (ev?.event) {
+              case 'state:updated':
+                if (payload && payload.senderId !== clientId) {
+                  handlers.onStateUpdated?.(payload);
+                }
+                break;
+              case 'action:triggered':
+                if (payload && payload.senderId !== clientId) {
+                  handlers.onAction?.(payload);
+                }
+                break;
+              case 'clip:added':
+                if (payload?.clip) {
+                  handlers.onClipAdded?.(payload.clip);
+                }
+                break;
+              case 'clip:removed':
+                if (payload?.clipId) {
+                  handlers.onClipRemoved?.(payload.clipId);
+                }
+                break;
+              case 'presence':
+                if (payload) {
+                  handlers.onPresence?.(payload);
+                }
+                break;
+            }
+          }
+          if (typeof data.seq === 'number' && data.seq > seq) {
+            seq = data.seq;
+          }
+          handlers.onConnectionChange?.('connected');
+        }
+      } catch {
+        if (!cancelled) {
+          handlers.onConnectionChange?.('reconnecting');
+        }
+      }
+
+      if (!cancelled) {
+        timer = window.setTimeout(poll, 650);
+      }
+    };
+
+    poll();
+    return () => {
+      cancelled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }
 
   const url = `${baseUrl}/api/remote/stream?code=${encodeURIComponent(code)}&role=${role}&clientId=${encodeURIComponent(clientId)}`;
   const es = new EventSource(url);

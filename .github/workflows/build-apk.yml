@@ -99,6 +99,7 @@ jobs:
           app_elem = root.find('application')
           if app_elem is not None:
               app_elem.set(f'{{{ANDROID_NS}}}banner', '@drawable/tv_banner')
+              app_elem.set(f'{{{ANDROID_NS}}}usesCleartextTraffic', 'true')
               for activity in app_elem.findall('activity'):
                   act_name = activity.attrib.get(f'{{{ANDROID_NS}}}name', '')
                   if 'MainActivity' in act_name:
@@ -117,10 +118,768 @@ jobs:
                                   cat.set(f'{{{ANDROID_NS}}}name', 'android.intent.category.LEANBACK_LAUNCHER')
 
           tree.write(manifest_path, encoding='utf-8', xml_declaration=True)
-          print('Updated AndroidManifest.xml with Android TV Leanback support successfully.')
+          print('Updated AndroidManifest.xml with Android TV Leanback and local WiFi HTTP support.')
+
+          # Add NanoHTTPD dependency idempotently for embedded offline local WiFi phone-remote server
+          gradle_path = 'android/app/build.gradle'
+          with open(gradle_path, 'r', encoding='utf-8') as f:
+              gradle_text = f.read()
+          dep_line = "    implementation 'org.nanohttpd:nanohttpd:2.3.1'"
+          if 'org.nanohttpd:nanohttpd' not in gradle_text:
+              marker = 'dependencies {'
+              idx = gradle_text.find(marker)
+              if idx == -1:
+                  raise RuntimeError('Could not find dependencies block in android/app/build.gradle')
+              insert_at = idx + len(marker)
+              gradle_text = gradle_text[:insert_at] + '\n' + dep_line + gradle_text[insert_at:]
+              with open(gradle_path, 'w', encoding='utf-8') as f:
+                  f.write(gradle_text)
+              print('Added org.nanohttpd:nanohttpd:2.3.1 to android/app/build.gradle.')
           EOF
 
           mkdir -p android/app/src/main/java/com/clubviz/app
+          cat <<'JAVA' > android/app/src/main/java/com/clubviz/app/LocalRemoteServerPlugin.java
+          package com.clubviz.app;
+
+          import android.content.res.AssetManager;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import fi.iki.elonen.NanoHTTPD;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.net.Inet4Address;
+          import java.net.InetAddress;
+          import java.net.NetworkInterface;
+          import java.nio.charset.StandardCharsets;
+          import java.security.SecureRandom;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Enumeration;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.regex.Pattern;
+          import org.json.JSONArray;
+          import org.json.JSONException;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "LocalRemoteServer")
+          public class LocalRemoteServerPlugin extends Plugin {
+              private static final int DEFAULT_PORT = 8765;
+              private static final long MAX_VIDEO_BYTES = 100L * 1024L * 1024L;
+              private static final int MAX_JSON_BYTES = 2 * 1024 * 1024;
+              private static final int MAX_EVENTS = 100;
+              private static final int MAX_CLIPS_PER_ROOM = 20;
+              private static final Pattern CODE_PATTERN = Pattern.compile("^\\d{6}$");
+              private static final Pattern CLIP_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]+$");
+              private static final SecureRandom RANDOM = new SecureRandom();
+
+              private LocalHttpServer server;
+              private int serverPort = DEFAULT_PORT;
+              private String activeCode = "";
+              private final Map<String, Room> rooms = new ConcurrentHashMap<>();
+
+              private static class ClipMeta {
+                  String id;
+                  String name;
+                  String type;
+                  String mimeType;
+                  String ext;
+                  long fileSize;
+                  Integer tileIndex;
+                  String url;
+                  File file;
+                  long createdAt;
+
+                  JSONObject toJson() throws JSONException {
+                      JSONObject obj = new JSONObject();
+                      obj.put("id", id);
+                      obj.put("name", name);
+                      obj.put("type", type);
+                      obj.put("mimeType", mimeType);
+                      obj.put("ext", ext);
+                      obj.put("fileSize", fileSize);
+                      if (tileIndex != null) obj.put("tileIndex", tileIndex);
+                      obj.put("url", url);
+                      obj.put("createdAt", createdAt);
+                      return obj;
+                  }
+              }
+
+              private static class EventRecord {
+                  final long seq;
+                  final String event;
+                  final JSONObject payload;
+
+                  EventRecord(long seq, String event, JSONObject payload) {
+                      this.seq = seq;
+                      this.event = event;
+                      this.payload = payload;
+                  }
+
+                  JSONObject toJson() throws JSONException {
+                      JSONObject obj = new JSONObject();
+                      obj.put("seq", seq);
+                      obj.put("event", event);
+                      obj.put("payload", payload);
+                      return obj;
+                  }
+              }
+
+              private static class PollerInfo {
+                  final String role;
+                  long lastSeen;
+
+                  PollerInfo(String role, long lastSeen) {
+                      this.role = role;
+                      this.lastSeen = lastSeen;
+                  }
+              }
+
+              private static class Room {
+                  final String code;
+                  JSONObject state = new JSONObject();
+                  final List<ClipMeta> clips = new ArrayList<>();
+                  final List<EventRecord> events = new ArrayList<>();
+                  final Map<String, PollerInfo> pollers = new HashMap<>();
+                  long seq = 0;
+
+                  Room(String code) {
+                      this.code = code;
+                  }
+
+                  synchronized void addEvent(String event, JSONObject payload) {
+                      seq += 1;
+                      events.add(new EventRecord(seq, event, payload));
+                      if (events.size() > MAX_EVENTS) {
+                          events.subList(0, events.size() - MAX_EVENTS).clear();
+                      }
+                  }
+
+                  synchronized JSONObject getPresence() throws JSONException {
+                      long now = System.currentTimeMillis();
+                      Set<String> tvIds = new HashSet<>();
+                      Set<String> phoneIds = new HashSet<>();
+                      Iterator<Map.Entry<String, PollerInfo>> it = pollers.entrySet().iterator();
+                      while (it.hasNext()) {
+                          Map.Entry<String, PollerInfo> entry = it.next();
+                          if (now - entry.getValue().lastSeen > 8000L) {
+                              it.remove();
+                              continue;
+                          }
+                          if ("tv".equals(entry.getValue().role)) {
+                              tvIds.add(entry.getKey());
+                          } else {
+                              phoneIds.add(entry.getKey());
+                          }
+                      }
+                      JSONObject presence = new JSONObject();
+                      presence.put("tvConnected", !tvIds.isEmpty());
+                      presence.put("tvCount", tvIds.size());
+                      presence.put("phoneCount", phoneIds.size());
+                      return presence;
+                  }
+
+                  synchronized JSONArray getClipsJson() throws JSONException {
+                      JSONArray arr = new JSONArray();
+                      for (ClipMeta c : clips) {
+                          arr.put(c.toJson());
+                      }
+                      return arr;
+                  }
+              }
+
+              @PluginMethod
+              public void start(PluginCall call) {
+                  int requestedPort = call.getInt("port", DEFAULT_PORT);
+                  String requestedCode = normalizeCode(call.getString("code", ""));
+                  try {
+                      synchronized (this) {
+                          if (server == null) {
+                              serverPort = requestedPort;
+                              server = new LocalHttpServer(serverPort);
+                              server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
+                          }
+                          if (CODE_PATTERN.matcher(requestedCode).matches()) {
+                              activeCode = requestedCode;
+                          } else if (!CODE_PATTERN.matcher(activeCode).matches()) {
+                              activeCode = generateCode();
+                          }
+                          getOrCreateRoom(activeCode);
+                      }
+                      call.resolve(buildInfoObject());
+                  } catch (IOException e) {
+                      call.reject("Failed to start local WiFi server: " + e.getMessage(), e);
+                  }
+              }
+
+              @PluginMethod
+              public void getInfo(PluginCall call) {
+                  call.resolve(buildInfoObject());
+              }
+
+              @PluginMethod
+              public void stop(PluginCall call) {
+                  stopServerInternal();
+                  call.resolve();
+              }
+
+              @Override
+              protected void handleOnDestroy() {
+                  stopServerInternal();
+                  super.handleOnDestroy();
+              }
+
+              private synchronized void stopServerInternal() {
+                  if (server != null) {
+                      server.stop();
+                      server = null;
+                  }
+              }
+
+              private JSObject buildInfoObject() {
+                  String ip = getLocalLanIpv4();
+                  JSObject res = new JSObject();
+                  res.put("apiUrl", "http://127.0.0.1:" + serverPort);
+                  res.put("lanUrl", ip.isEmpty() ? "" : "http://" + ip + ":" + serverPort);
+                  res.put("ip", ip);
+                  res.put("port", serverPort);
+                  res.put("code", activeCode);
+                  return res;
+              }
+
+              private Room getOrCreateRoom(String rawCode) {
+                  String clean = normalizeCode(rawCode);
+                  if (!CODE_PATTERN.matcher(clean).matches()) {
+                      clean = generateCode();
+                  }
+                  Room room = rooms.get(clean);
+                  if (room == null) {
+                      room = new Room(clean);
+                      rooms.put(clean, room);
+                  }
+                  return room;
+              }
+
+              private static String normalizeCode(String raw) {
+                  if (raw == null) return "";
+                  String digits = raw.replaceAll("\\D+", "");
+                  return digits.length() > 6 ? digits.substring(0, 6) : digits;
+              }
+
+              private String generateCode() {
+                  for (int i = 0; i < 20; i++) {
+                      String candidate = String.valueOf(100000 + RANDOM.nextInt(900000));
+                      if (!rooms.containsKey(candidate)) return candidate;
+                  }
+                  return String.valueOf(100000 + RANDOM.nextInt(900000));
+              }
+
+              private static String getLocalLanIpv4() {
+                  String fallback = "";
+                  try {
+                      Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                      if (ifaces == null) return "";
+                      for (NetworkInterface iface : Collections.list(ifaces)) {
+                          if (!iface.isUp() || iface.isLoopback()) continue;
+                          String name = iface.getName().toLowerCase(Locale.US);
+                          Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                          for (InetAddress addr : Collections.list(addrs)) {
+                              if (addr.isLoopbackAddress() || !(addr instanceof Inet4Address)) continue;
+                              String ip = addr.getHostAddress();
+                              if (ip == null) continue;
+                              if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.matches("^172\\.(1[6-9]|2\\d|3[01])\\..*")) {
+                                  if (name.contains("wlan") || name.contains("eth") || name.contains("wifi")) {
+                                      return ip;
+                                  }
+                                  if (fallback.isEmpty()) fallback = ip;
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return fallback;
+              }
+
+              private static NanoHTTPD.Response.IStatus statusOr(int code, NanoHTTPD.Response.Status fallback) {
+                  NanoHTTPD.Response.Status found = NanoHTTPD.Response.Status.lookup(code);
+                  return found != null ? found : fallback;
+              }
+
+              private static NanoHTTPD.Response addCors(NanoHTTPD.Response res) {
+                  res.addHeader("Access-Control-Allow-Origin", "*");
+                  res.addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+                  res.addHeader("Access-Control-Allow-Headers", "Content-Type, X-Client-Id, Range");
+                  res.addHeader("Cache-Control", "no-store");
+                  return res;
+              }
+
+              private static NanoHTTPD.Response jsonResponse(NanoHTTPD.Response.IStatus status, JSONObject body) {
+                  return addCors(NanoHTTPD.newFixedLengthResponse(status, "application/json", body.toString()));
+              }
+
+              private static NanoHTTPD.Response errorJson(NanoHTTPD.Response.IStatus status, String message) {
+                  JSONObject obj = new JSONObject();
+                  try {
+                      obj.put("error", message);
+                  } catch (JSONException ignored) {
+                  }
+                  return jsonResponse(status, obj);
+              }
+
+              private static String getQueryParam(NanoHTTPD.IHTTPSession session, String key, String defVal) {
+                  List<String> values = session.getParameters().get(key);
+                  if (values != null && !values.isEmpty() && values.get(0) != null) {
+                      return values.get(0);
+                  }
+                  return defVal;
+              }
+
+              private static long getContentLength(NanoHTTPD.IHTTPSession session) {
+                  String raw = session.getHeaders().get("content-length");
+                  if (raw == null) return -1L;
+                  try {
+                      return Long.parseLong(raw.trim());
+                  } catch (NumberFormatException e) {
+                      return -1L;
+                  }
+              }
+
+              private static JSONObject readJsonBody(NanoHTTPD.IHTTPSession session) throws IOException, JSONException {
+                  long len = getContentLength(session);
+                  if (len <= 0) return new JSONObject();
+                  if (len > MAX_JSON_BYTES) throw new IOException("Request body too large");
+                  InputStream in = session.getInputStream();
+                  ByteArrayOutputStream out = new ByteArrayOutputStream((int) len);
+                  byte[] buf = new byte[4096];
+                  long remaining = len;
+                  while (remaining > 0) {
+                      int toRead = (int) Math.min(buf.length, remaining);
+                      int read = in.read(buf, 0, toRead);
+                      if (read == -1) break;
+                      out.write(buf, 0, read);
+                      remaining -= read;
+                  }
+                  String text = out.toString(StandardCharsets.UTF_8.name()).trim();
+                  return text.isEmpty() ? new JSONObject() : new JSONObject(text);
+              }
+
+              private static void mergeJsonObject(JSONObject target, JSONObject patch) throws JSONException {
+                  Iterator<String> keys = patch.keys();
+                  while (keys.hasNext()) {
+                      String k = keys.next();
+                      Object v = patch.get(k);
+                      if ("tmConfig".equals(k) && v instanceof JSONObject && target.opt(k) instanceof JSONObject) {
+                          mergeJsonObject(target.getJSONObject(k), (JSONObject) v);
+                      } else {
+                          target.put(k, v);
+                      }
+                  }
+              }
+
+              private static String guessMimeType(String path) {
+                  String p = path.toLowerCase(Locale.US);
+                  if (p.endsWith(".html")) return "text/html; charset=utf-8";
+                  if (p.endsWith(".js") || p.endsWith(".mjs")) return "application/javascript; charset=utf-8";
+                  if (p.endsWith(".css")) return "text/css; charset=utf-8";
+                  if (p.endsWith(".json") || p.endsWith(".webmanifest")) return "application/json; charset=utf-8";
+                  if (p.endsWith(".svg")) return "image/svg+xml";
+                  if (p.endsWith(".png")) return "image/png";
+                  if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
+                  if (p.endsWith(".webp")) return "image/webp";
+                  if (p.endsWith(".gif")) return "image/gif";
+                  if (p.endsWith(".mp4") || p.endsWith(".m4v")) return "video/mp4";
+                  if (p.endsWith(".webm")) return "video/webm";
+                  if (p.endsWith(".mov")) return "video/quicktime";
+                  if (p.endsWith(".mp3")) return "audio/mpeg";
+                  if (p.endsWith(".wav")) return "audio/wav";
+                  if (p.endsWith(".woff2")) return "font/woff2";
+                  if (p.endsWith(".woff")) return "font/woff";
+                  if (p.endsWith(".ico")) return "image/x-icon";
+                  return "application/octet-stream";
+              }
+
+              private class LocalHttpServer extends NanoHTTPD {
+                  LocalHttpServer(int port) {
+                      super("0.0.0.0", port);
+                  }
+
+                  @Override
+                  public Response serve(IHTTPSession session) {
+                      String uri = session.getUri();
+                      Method method = session.getMethod();
+
+                      if (Method.OPTIONS.equals(method)) {
+                          return addCors(newFixedLengthResponse(Response.Status.NO_CONTENT, "text/plain", ""));
+                      }
+
+                      try {
+                          if ("/api/remote/create".equals(uri) && Method.POST.equals(method)) {
+                              JSONObject body = readJsonBody(session);
+                              Room room = getOrCreateRoom(body.optString("code", ""));
+                              synchronized (room) {
+                                  JSONObject initialState = body.optJSONObject("state");
+                                  if (initialState != null) {
+                                      mergeJsonObject(room.state, initialState);
+                                  }
+                                  JSONObject res = new JSONObject();
+                                  res.put("code", room.code);
+                                  res.put("state", room.state);
+                                  res.put("clips", room.getClipsJson());
+                                  res.put("presence", room.getPresence());
+                                  return jsonResponse(Response.Status.OK, res);
+                              }
+                          }
+
+                          if ("/api/remote/state".equals(uri) && Method.GET.equals(method)) {
+                              String code = normalizeCode(getQueryParam(session, "code", ""));
+                              if (!CODE_PATTERN.matcher(code).matches()) {
+                                  return errorJson(Response.Status.BAD_REQUEST, "Valid 6-digit pairing code is required.");
+                              }
+                              Room room = rooms.get(code);
+                              if (room == null) {
+                                  return errorJson(Response.Status.NOT_FOUND, "Pairing code not found.");
+                              }
+                              synchronized (room) {
+                                  JSONObject res = new JSONObject();
+                                  res.put("code", room.code);
+                                  res.put("state", room.state);
+                                  res.put("clips", room.getClipsJson());
+                                  res.put("presence", room.getPresence());
+                                  return jsonResponse(Response.Status.OK, res);
+                              }
+                          }
+
+                          if ("/api/remote/state".equals(uri) && Method.POST.equals(method)) {
+                              JSONObject body = readJsonBody(session);
+                              String code = normalizeCode(body.optString("code", ""));
+                              if (!CODE_PATTERN.matcher(code).matches()) {
+                                  return errorJson(Response.Status.BAD_REQUEST, "Valid 6-digit pairing code is required.");
+                              }
+                              Room room = rooms.get(code);
+                              if (room == null) {
+                                  return errorJson(Response.Status.NOT_FOUND, "Room not found.");
+                              }
+                              String clientId = body.optString("clientId", "");
+                              if (clientId.isEmpty()) {
+                                  String h = session.getHeaders().get("x-client-id");
+                                  if (h != null) clientId = h;
+                              }
+                              synchronized (room) {
+                                  JSONObject patch = body.optJSONObject("patch");
+                                  if (patch != null) {
+                                      mergeJsonObject(room.state, patch);
+                                      JSONObject ev = new JSONObject();
+                                      ev.put("patch", patch);
+                                      ev.put("state", new JSONObject(room.state.toString()));
+                                      ev.put("senderId", clientId);
+                                      room.addEvent("state:updated", ev);
+                                  }
+                                  JSONObject action = body.optJSONObject("action");
+                                  if (action != null && action.has("type")) {
+                                      JSONObject ev = new JSONObject();
+                                      ev.put("action", action);
+                                      ev.put("senderId", clientId);
+                                      room.addEvent("action:triggered", ev);
+                                  }
+                                  JSONObject res = new JSONObject();
+                                  res.put("ok", true);
+                                  res.put("state", room.state);
+                                  res.put("presence", room.getPresence());
+                                  return jsonResponse(Response.Status.OK, res);
+                              }
+                          }
+
+                          if ("/api/remote/poll".equals(uri) && Method.GET.equals(method)) {
+                              String code = normalizeCode(getQueryParam(session, "code", ""));
+                              String role = "tv".equals(getQueryParam(session, "role", "phone")) ? "tv" : "phone";
+                              String clientId = getQueryParam(session, "clientId", "");
+                              long since = 0L;
+                              try {
+                                  since = Long.parseLong(getQueryParam(session, "since", "0"));
+                              } catch (NumberFormatException ignored) {
+                              }
+                              if (!CODE_PATTERN.matcher(code).matches()) {
+                                  return errorJson(Response.Status.BAD_REQUEST, "Valid 6-digit pairing code is required.");
+                              }
+                              Room room = "tv".equals(role) ? getOrCreateRoom(code) : rooms.get(code);
+                              if (room == null) {
+                                  return errorJson(Response.Status.NOT_FOUND, "Pairing code not found.");
+                              }
+                              synchronized (room) {
+                                  if (!clientId.isEmpty()) {
+                                      room.pollers.put(clientId, new PollerInfo(role, System.currentTimeMillis()));
+                                  }
+                                  JSONArray events = new JSONArray();
+                                  for (EventRecord ev : room.events) {
+                                      if (ev.seq > since) {
+                                          events.put(ev.toJson());
+                                      }
+                                  }
+                                  JSONObject res = new JSONObject();
+                                  res.put("code", room.code);
+                                  res.put("seq", room.seq);
+                                  res.put("state", room.state);
+                                  res.put("clips", room.getClipsJson());
+                                  res.put("presence", room.getPresence());
+                                  res.put("events", events);
+                                  return jsonResponse(Response.Status.OK, res);
+                              }
+                          }
+
+                          if ("/api/remote/upload-video".equals(uri) && Method.POST.equals(method)) {
+                              return handleVideoUpload(session);
+                          }
+
+                          if (uri.startsWith("/api/remote/video/")) {
+                              String rest = uri.substring("/api/remote/video/".length());
+                              String[] parts = rest.split("/");
+                              if (parts.length == 2) {
+                                  String code = normalizeCode(parts[0]);
+                                  String clipId = parts[1];
+                                  if (!CODE_PATTERN.matcher(code).matches() || !CLIP_ID_PATTERN.matcher(clipId).matches()) {
+                                      return errorJson(Response.Status.BAD_REQUEST, "Invalid video identifier.");
+                                  }
+                                  if (Method.GET.equals(method)) {
+                                      return handleServeVideo(session, code, clipId);
+                                  }
+                                  if (Method.DELETE.equals(method)) {
+                                      return handleDeleteVideo(code, clipId);
+                                  }
+                              }
+                              return errorJson(Response.Status.NOT_FOUND, "Video not found.");
+                          }
+
+                          return serveBundledAsset(uri);
+                      } catch (Exception e) {
+                          return errorJson(Response.Status.INTERNAL_ERROR, "Local server error: " + e.getMessage());
+                      }
+                  }
+
+                  private Response handleVideoUpload(IHTTPSession session) throws IOException, JSONException {
+                      String code = normalizeCode(getQueryParam(session, "code", ""));
+                      if (!CODE_PATTERN.matcher(code).matches()) {
+                          return errorJson(Response.Status.BAD_REQUEST, "Valid 6-digit pairing code is required.");
+                      }
+                      Room room = rooms.get(code);
+                      if (room == null) {
+                          return errorJson(Response.Status.NOT_FOUND, "Pairing code not found.");
+                      }
+
+                      long contentLength = getContentLength(session);
+                      if (contentLength <= 0) {
+                          return errorJson(Response.Status.BAD_REQUEST, "Empty file received.");
+                      }
+                      if (contentLength > MAX_VIDEO_BYTES) {
+                          return errorJson(statusOr(413, Response.Status.BAD_REQUEST), "Video exceeds maximum size of 100 MB.");
+                      }
+
+                      String rawName = getQueryParam(session, "name", "Phone Video").trim();
+                      String safeName = rawName.replaceAll("[<>:\"/\\\\|?*\\x00-\\x1f]", "").trim();
+                      if (safeName.isEmpty()) safeName = "Phone Video";
+                      if (safeName.length() > 80) safeName = safeName.substring(0, 80);
+
+                      String filename = getQueryParam(session, "filename", "video.mp4");
+                      int dot = filename.lastIndexOf('.');
+                      String rawExt = dot >= 0 ? filename.substring(dot).toLowerCase(Locale.US) : ".mp4";
+                      String ext = ".mp4";
+                      String mime = "video/mp4";
+                      String type = "video";
+                      if (".webm".equals(rawExt)) { ext = ".webm"; mime = "video/webm"; }
+                      else if (".mov".equals(rawExt)) { ext = ".mov"; mime = "video/quicktime"; }
+                      else if (".m4v".equals(rawExt)) { ext = ".m4v"; mime = "video/mp4"; }
+                      else if (".gif".equals(rawExt)) { ext = ".gif"; mime = "image/gif"; type = "gif"; }
+
+                      Integer tileIndex = null;
+                      String tileStr = getQueryParam(session, "tileIndex", "");
+                      if (!tileStr.isEmpty()) {
+                          try {
+                              int t = Integer.parseInt(tileStr);
+                              if (t >= 0 && t <= 2) tileIndex = t;
+                          } catch (NumberFormatException ignored) {
+                          }
+                      }
+
+                      File roomDir = new File(new File(getContext().getCacheDir(), "remote_videos"), code);
+                      if (!roomDir.exists() && !roomDir.mkdirs()) {
+                          return errorJson(Response.Status.INTERNAL_ERROR, "Could not create cache folder.");
+                      }
+
+                      String clipId = "remote-" + System.currentTimeMillis() + "-" + Integer.toHexString(RANDOM.nextInt(0xFFFFFF));
+                      File target = new File(roomDir, clipId + ext);
+                      if (!target.getCanonicalPath().startsWith(roomDir.getCanonicalPath() + File.separator)) {
+                          return errorJson(Response.Status.BAD_REQUEST, "Invalid upload path.");
+                      }
+
+                      InputStream in = session.getInputStream();
+                      long bytesWritten = 0L;
+                      try (FileOutputStream out = new FileOutputStream(target)) {
+                          byte[] buf = new byte[16384];
+                          long remaining = contentLength;
+                          while (remaining > 0) {
+                              int toRead = (int) Math.min(buf.length, remaining);
+                              int read = in.read(buf, 0, toRead);
+                              if (read == -1) break;
+                              out.write(buf, 0, read);
+                              bytesWritten += read;
+                              remaining -= read;
+                          }
+                      }
+
+                      if (bytesWritten <= 0L) {
+                          //noinspection ResultOfMethodCallIgnored
+                          target.delete();
+                          return errorJson(Response.Status.BAD_REQUEST, "Empty file received.");
+                      }
+
+                      ClipMeta clip = new ClipMeta();
+                      clip.id = clipId;
+                      clip.name = safeName;
+                      clip.type = type;
+                      clip.mimeType = mime;
+                      clip.ext = ext;
+                      clip.fileSize = bytesWritten;
+                      clip.tileIndex = tileIndex;
+                      clip.url = "/api/remote/video/" + code + "/" + clipId;
+                      clip.file = target;
+                      clip.createdAt = System.currentTimeMillis();
+
+                      JSONObject clipJson = clip.toJson();
+                      synchronized (room) {
+                          room.clips.add(0, clip);
+                          while (room.clips.size() > MAX_CLIPS_PER_ROOM) {
+                              ClipMeta removed = room.clips.remove(room.clips.size() - 1);
+                              if (removed.file != null) {
+                                  //noinspection ResultOfMethodCallIgnored
+                                  removed.file.delete();
+                              }
+                          }
+                          JSONObject ev = new JSONObject();
+                          ev.put("clip", clipJson);
+                          room.addEvent("clip:added", ev);
+                      }
+
+                      JSONObject res = new JSONObject();
+                      res.put("ok", true);
+                      res.put("clip", clipJson);
+                      return jsonResponse(statusOr(201, Response.Status.OK), res);
+                  }
+
+                  private Response handleServeVideo(IHTTPSession session, String code, String clipId) throws IOException {
+                      Room room = rooms.get(code);
+                      if (room == null) return errorJson(Response.Status.NOT_FOUND, "Video not found.");
+                      ClipMeta found = null;
+                      synchronized (room) {
+                          for (ClipMeta c : room.clips) {
+                              if (clipId.equals(c.id)) {
+                                  found = c;
+                                  break;
+                              }
+                          }
+                      }
+                      if (found == null || found.file == null || !found.file.exists()) {
+                          return errorJson(Response.Status.NOT_FOUND, "Video not found.");
+                      }
+
+                      long fileSize = found.file.length();
+                      String range = session.getHeaders().get("range");
+                      if (range != null && range.startsWith("bytes=")) {
+                          String[] bounds = range.substring("bytes=".length()).split("-");
+                          long start = 0L;
+                          long end = fileSize - 1L;
+                          try {
+                              if (bounds.length > 0 && !bounds[0].isEmpty()) start = Long.parseLong(bounds[0]);
+                              if (bounds.length > 1 && !bounds[1].isEmpty()) end = Long.parseLong(bounds[1]);
+                          } catch (NumberFormatException e) {
+                              return addCors(newFixedLengthResponse(statusOr(416, Response.Status.BAD_REQUEST), "text/plain", "Invalid range"));
+                          }
+                          if (start < 0 || start >= fileSize || end >= fileSize || start > end) {
+                              Response r = addCors(newFixedLengthResponse(statusOr(416, Response.Status.BAD_REQUEST), "text/plain", ""));
+                              r.addHeader("Content-Range", "bytes */" + fileSize);
+                              return r;
+                          }
+                          long chunkSize = end - start + 1L;
+                          FileInputStream fis = new FileInputStream(found.file);
+                          long skipped = 0L;
+                          while (skipped < start) {
+                              long s = fis.skip(start - skipped);
+                              if (s <= 0) break;
+                              skipped += s;
+                          }
+                          Response res = addCors(newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, found.mimeType, fis, chunkSize));
+                          res.addHeader("Accept-Ranges", "bytes");
+                          res.addHeader("Content-Range", "bytes " + start + "-" + end + "/" + fileSize);
+                          return res;
+                      }
+
+                      FileInputStream fis = new FileInputStream(found.file);
+                      Response res = addCors(newFixedLengthResponse(Response.Status.OK, found.mimeType, fis, fileSize));
+                      res.addHeader("Accept-Ranges", "bytes");
+                      return res;
+                  }
+
+                  private Response handleDeleteVideo(String code, String clipId) throws JSONException {
+                      Room room = rooms.get(code);
+                      if (room == null) return errorJson(Response.Status.NOT_FOUND, "Room not found.");
+                      ClipMeta removed = null;
+                      synchronized (room) {
+                          for (int i = 0; i < room.clips.size(); i++) {
+                              if (clipId.equals(room.clips.get(i).id)) {
+                                  removed = room.clips.remove(i);
+                                  break;
+                              }
+                          }
+                          if (removed != null) {
+                              JSONObject ev = new JSONObject();
+                              ev.put("clipId", clipId);
+                              room.addEvent("clip:removed", ev);
+                          }
+                      }
+                      if (removed != null && removed.file != null) {
+                          //noinspection ResultOfMethodCallIgnored
+                          removed.file.delete();
+                      }
+                      JSONObject res = new JSONObject();
+                      res.put("ok", true);
+                      return jsonResponse(Response.Status.OK, res);
+                  }
+
+                  private Response serveBundledAsset(String uri) {
+                      String cleanPath = uri == null || "/".equals(uri) ? "/index.html" : uri;
+                      if (cleanPath.contains("..") || cleanPath.contains("\\") || cleanPath.indexOf('\0') >= 0) {
+                          return errorJson(Response.Status.BAD_REQUEST, "Invalid path.");
+                      }
+                      String assetPath = "public" + (cleanPath.startsWith("/") ? cleanPath : "/" + cleanPath);
+                      AssetManager assets = getContext().getAssets();
+                      try {
+                          InputStream is = assets.open(assetPath);
+                          return addCors(newChunkedResponse(Response.Status.OK, guessMimeType(assetPath), is));
+                      } catch (IOException notFound) {
+                          // SPA fallback so /?remote=PIN loads the Phone Remote UI directly from the TV
+                          try {
+                              InputStream indexIs = assets.open("public/index.html");
+                              return addCors(newChunkedResponse(Response.Status.OK, "text/html; charset=utf-8", indexIs));
+                          } catch (IOException err) {
+                              return addCors(newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Not found"));
+                          }
+                      }
+                  }
+              }
+          }
+          JAVA
+
           cat <<'JAVA' > android/app/src/main/java/com/clubviz/app/MainActivity.java
           package com.clubviz.app;
 
@@ -128,7 +887,11 @@ jobs:
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
+          import android.view.KeyEvent;
           import android.view.WindowManager;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import androidx.activity.OnBackPressedCallback;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
@@ -140,9 +903,56 @@ jobs:
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(LocalRemoteServerPlugin.class);
                   super.onCreate(savedInstanceState);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  configureWebViewForTv();
+                  setupTvBackHandler();
                   requestAppPermissions();
+              }
+
+              private void configureWebViewForTv() {
+                  if (this.bridge == null || this.bridge.getWebView() == null) return;
+                  WebView webView = this.bridge.getWebView();
+                  WebSettings settings = webView.getSettings();
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                  webView.setFocusable(true);
+                  webView.setFocusableInTouchMode(true);
+              }
+
+              private void setupTvBackHandler() {
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          if (bridge != null && bridge.getWebView() != null) {
+                              bridge.getWebView().evaluateJavascript(
+                                  "(function(){return Boolean(window.__clubvizHandleBack && window.__clubvizHandleBack());})()",
+                                  value -> {
+                                      if (!"true".equals(value)) {
+                                          finish();
+                                      }
+                                  }
+                              );
+                          } else {
+                              finish();
+                          }
+                      }
+                  });
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent event) {
+                  if (event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
+                      if (this.bridge != null && this.bridge.getWebView() != null) {
+                          this.bridge.getWebView().evaluateJavascript(
+                              "window.dispatchEvent(new CustomEvent('clubviz-open-settings'));",
+                              null
+                          );
+                          return true;
+                      }
+                  }
+                  return super.dispatchKeyEvent(event);
               }
 
               private void requestAppPermissions() {

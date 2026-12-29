@@ -42,25 +42,26 @@ export const InputTab: React.FC<InputTabProps> = ({
       </div>
 
       {/* 1. No Input (Random Music Visualizer) */}
-      <div
+      <button
+        type="button"
         onClick={onSelectNoInput}
-        className={`p-4 rounded-xl border cursor-pointer transition-all ${
+        className={`w-full text-left p-4 rounded-xl border cursor-pointer transition-all ${
           currentSource === 'none'
             ? 'bg-emerald-950/30 border-emerald-500/60 shadow-[0_0_20px_rgba(16,185,129,0.18)]'
             : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
         }`}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`p-2.5 rounded-xl ${
+              className={`p-2.5 rounded-xl shrink-0 ${
                 currentSource === 'none' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 text-slate-300'
               }`}
             >
               <Sparkles className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-white">No Input (Random Music Visualizer)</h4>
                 {savedSource === 'none' && (
                   <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-mono border border-emerald-500/30">
@@ -75,28 +76,29 @@ export const InputTab: React.FC<InputTabProps> = ({
           </div>
           {currentSource === 'none' && <Check className="w-5 h-5 text-emerald-400 shrink-0" />}
         </div>
-      </div>
+      </button>
 
       {/* 2. Microphone Input */}
-      <div
+      <button
+        type="button"
         onClick={onSelectMic}
-        className={`p-4 rounded-xl border cursor-pointer transition-all ${
+        className={`w-full text-left p-4 rounded-xl border cursor-pointer transition-all ${
           currentSource === 'mic'
             ? 'bg-rose-950/20 border-rose-500/50 shadow-[0_0_20px_rgba(244,63,94,0.15)]'
             : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
         }`}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`p-2.5 rounded-xl ${
+              className={`p-2.5 rounded-xl shrink-0 ${
                 currentSource === 'mic' ? 'bg-rose-500/20 text-rose-400' : 'bg-white/10 text-slate-300'
               }`}
             >
               <Mic className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-white">Microphone Input</h4>
                 {savedSource === 'mic' && (
                   <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono border border-rose-500/30">
@@ -111,7 +113,7 @@ export const InputTab: React.FC<InputTabProps> = ({
           </div>
           {currentSource === 'mic' && <Check className="w-5 h-5 text-rose-400 shrink-0" />}
         </div>
-      </div>
+      </button>
 
       {/* 3. System Sound Monitoring (Device / System Audio) */}
       <div
@@ -121,17 +123,21 @@ export const InputTab: React.FC<InputTabProps> = ({
             : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
         }`}
       >
-        <div className="flex items-center justify-between cursor-pointer" onClick={onSelectDevice}>
-          <div className="flex items-center gap-3">
+        <button
+          type="button"
+          className="w-full text-left flex items-center justify-between gap-3 cursor-pointer rounded-lg"
+          onClick={onSelectDevice}
+        >
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`p-2.5 rounded-xl ${
+              className={`p-2.5 rounded-xl shrink-0 ${
                 currentSource === 'device' ? 'bg-cyan-500/20 text-cyan-400' : 'bg-white/10 text-slate-300'
               }`}
             >
               <Radio className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-white">
                   {isMobile ? 'System Sound Monitoring (Speaker Sensor)' : 'System Sound Monitoring (Device Audio)'}
                 </h4>
@@ -149,7 +155,7 @@ export const InputTab: React.FC<InputTabProps> = ({
             </div>
           </div>
           {currentSource === 'device' && <Check className="w-5 h-5 text-cyan-400 shrink-0" />}
-        </div>
+        </button>
 
         <div className="mt-3 pt-2.5 border-t border-white/10 flex flex-col gap-1 text-[11px] text-slate-400">
           {isMobile ? (
@@ -176,25 +182,26 @@ export const InputTab: React.FC<InputTabProps> = ({
       </div>
 
       {/* 4. Local Audio File */}
-      <div
+      <button
+        type="button"
         onClick={() => fileInputRef.current?.click()}
-        className={`p-4 rounded-xl border transition-all cursor-pointer ${
+        className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
           currentSource === 'file'
             ? 'bg-indigo-950/20 border-indigo-500/50 shadow-[0_0_20px_rgba(99,102,241,0.15)]'
             : 'bg-white/5 border-white/10 hover:bg-white/10 hover:border-white/20'
         }`}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <div
-              className={`p-2.5 rounded-xl ${
+              className={`p-2.5 rounded-xl shrink-0 ${
                 currentSource === 'file' ? 'bg-indigo-500/20 text-indigo-400' : 'bg-white/10 text-slate-300'
               }`}
             >
               <Upload className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h4 className="text-sm font-semibold text-white">Audio File / Built-in Tracks</h4>
                 {savedSource === 'file' && (
                   <span className="px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-mono border border-indigo-500/30">
@@ -222,7 +229,7 @@ export const InputTab: React.FC<InputTabProps> = ({
             }}
           />
         </div>
-      </div>
+      </button>
 
       {/* Footer info & Next Tab Shortcut */}
       <div className="pt-2 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-400">

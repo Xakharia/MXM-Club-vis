@@ -27,7 +27,9 @@ import {
   RemoteSyncedState,
   deleteRemoteClip,
   fetchRoomState,
+  getClientId,
   getRemoteServerBaseUrl,
+  isPrivateLanOrigin,
   sendRemoteUpdate,
   setRemoteServerBaseUrl,
   subscribeRemoteRoom,
@@ -50,8 +52,13 @@ const REMOTE_THEMES: Array<{ id: VisualThemeType; label: string }> = [
 ];
 
 export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCode = '', onExit }) => {
-  const [serverUrl, setServerUrl] = useState<string>(() => getRemoteServerBaseUrl());
-  const [showServerConfig, setShowServerConfig] = useState<boolean>(() => !getRemoteServerBaseUrl());
+  const isLocalWifi = isPrivateLanOrigin();
+  const [serverUrl, setServerUrl] = useState<string>(() =>
+    isLocalWifi ? window.location.origin : getRemoteServerBaseUrl()
+  );
+  const [showServerConfig, setShowServerConfig] = useState<boolean>(
+    () => !isLocalWifi && !getRemoteServerBaseUrl()
+  );
   const [codeInput, setCodeInput] = useState<string>(initialCode.replace(/\D/g, '').slice(0, 6));
   const [connectedCode, setConnectedCode] = useState<string>('');
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error'>('idle');
@@ -118,7 +125,9 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCod
           onPresence: (p) => setPresence(p),
           onConnectionChange: (conn) => setStatus(conn),
         },
-        cleanServer
+        cleanServer,
+        getClientId(),
+        isLocalWifi ? 'polling' : 'sse'
       );
       setStatus('connected');
     } catch (err: any) {
@@ -128,8 +137,9 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCod
   };
 
   useEffect(() => {
-    if (initialCode.replace(/\D/g, '').length === 6 && getRemoteServerBaseUrl()) {
-      connectToCode(initialCode, getRemoteServerBaseUrl());
+    const startServer = isLocalWifi ? window.location.origin : getRemoteServerBaseUrl();
+    if (initialCode.replace(/\D/g, '').length === 6 && startServer) {
+      connectToCode(initialCode, startServer);
     }
     return () => {
       if (unsubscribeRef.current) unsubscribeRef.current();
@@ -218,20 +228,24 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCod
               <span>TV Remote Control</span>
             </h1>
             {connectedCode && (
-              <p className="text-[11px] font-mono text-cyan-300">Room {connectedCode}</p>
+              <p className="text-[11px] font-mono text-cyan-300">
+                Room {connectedCode}{isLocalWifi ? ' · Local WiFi Direct' : ''}
+              </p>
             )}
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowServerConfig((v) => !v)}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300"
-            title="Server URL"
-          >
-            <Server className="w-4 h-4" />
-          </button>
+          {!isLocalWifi && (
+            <button
+              type="button"
+              onClick={() => setShowServerConfig((v) => !v)}
+              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300"
+              title="Server URL"
+            >
+              <Server className="w-4 h-4" />
+            </button>
+          )}
           <div
             className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border ${
               status === 'connected' && presence.tvConnected
@@ -258,8 +272,8 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCod
       </div>
 
       <div className="max-w-lg mx-auto px-4 pt-4 flex flex-col gap-4">
-        {/* Server URL (collapsed by default on web) */}
-        {showServerConfig && (
+        {/* Server URL (collapsed by default on web; hidden on direct local WiFi) */}
+        {!isLocalWifi && showServerConfig && (
           <div className="p-3.5 rounded-2xl bg-zinc-950 border border-white/10 flex flex-col gap-2">
             <label className="text-xs font-semibold text-slate-300">Relay Server URL</label>
             <input
@@ -444,6 +458,11 @@ export const RemoteControlView: React.FC<RemoteControlViewProps> = ({ initialCod
                 </div>
                 <span className="text-[10px] text-slate-400">MP4 / WebM / MOV / GIF</span>
               </div>
+              {isLocalWifi && (
+                <p className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                  Best for TV: 720p H.264 MP4 (HEVC / 4K files may fail on older TVs).
+                </p>
+              )}
 
               <div className="grid grid-cols-4 gap-1.5 text-xs">
                 {(['auto', 0, 1, 2] as const).map((slot) => (
