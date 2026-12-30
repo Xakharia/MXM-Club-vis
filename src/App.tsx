@@ -816,40 +816,6 @@ export default function App() {
     }
   }, []);
 
-  // Apply TV performance profile (Slow / Standard / High-End)
-  const applyPerformanceProfile = useCallback((profile: TvPerformanceProfile) => {
-    saveTvProfile(profile);
-    setPerformanceProfile(profile);
-    if (profile === 'slow') {
-      setTheme('tm_dancers');
-      setTmConfig((prev) => ({
-        ...prev,
-        tileCount: 2,
-        zoomMode: 'off',
-        showVisualizerBars: false,
-        visualizerBarsMotionBlur: false,
-      }));
-      setMotionBlur(0);
-      setBlurAmount(0);
-      setStrobeEnabled(false);
-      setBeatRhythmConfig((prev) => ({ ...prev, enabled: false }));
-      setFpsLimit(30);
-    } else if (profile === 'standard') {
-      setTheme('tm_dancers');
-      setTmConfig((prev) => ({
-        ...prev,
-        tileCount: 2,
-        showVisualizerBars: true,
-        visualizerBarsStyle:
-          prev.visualizerBarsStyle === 'glow_pillars' ? 'spectrum' : prev.visualizerBarsStyle,
-        visualizerBarsMotionBlur: false,
-      }));
-      setMotionBlur(0);
-      setBlurAmount(0);
-      setFpsLimit(30);
-    }
-  }, []);
-
   // Apply a Preset
   const applyPreset = (p: Preset) => {
     const safeTheme = (p.theme as string) === 'bass_video' ? 'tm_dancers' : p.theme;
@@ -2266,24 +2232,6 @@ export default function App() {
         onSaveCurrentAsPreset={handleSavePreset}
         onSetDefaultPreset={handleSetDefaultPreset}
         onDeletePreset={handleDeletePreset}
-      />
-
-      {/* TV Startup Wizard (asks Performance Profile first, then local WiFi QR / PIN pairing) */}
-      <TVStartupWizard
-        isOpen={showTvStartupWizard}
-        initialProfile={performanceProfile}
-        pairingCode={remotePairingCode}
-        remoteBaseUrl={remoteQrBaseUrl}
-        remoteTransportMode={remoteTransportMode}
-        remoteStatus={remoteStatus}
-        remotePresence={remotePresence}
-        remoteError={remoteServerError}
-        onSelectProfile={applyPerformanceProfile}
-        onRegenerateCode={() => {
-          const fresh = String(Math.floor(100000 + Math.random() * 900000));
-          connectTvRemoteRoom(fresh);
-        }}
-        onFinish={() => setShowTvStartupWizard(false)}
       />
 
       {/* TV Startup Wizard (asks Performance Profile first, then local WiFi QR / PIN pairing) */}
